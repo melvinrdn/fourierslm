@@ -2,7 +2,8 @@
 
 fourierslm computes the field a phase-only spatial light modulator (SLM) makes at the focus of a lens. It builds the
 intensity of the beam on the SLM and its phase pattern, then propagates the field to any plane of the focal region, in
-physical units.
+physical units. Phase retrieval finds the phase that makes a wanted focus, and the field on every plane of a stack of
+simulated or measured images.
 
 ```python
 import fourierslm as fs

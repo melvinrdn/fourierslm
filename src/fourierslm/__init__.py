@@ -2,10 +2,10 @@
 
 import numpy as np
 
-from . import intensity, phase, propagate
+from . import intensity, phase, propagate, retrieval
 from .propagate import _fft_size
 
-__all__ = ["focus_grid", "intensity", "peak_power", "phase", "propagate", "slm_field", "slm_grid"]
+__all__ = ["focus_grid", "intensity", "peak_power", "phase", "propagate", "retrieval", "slm_field", "slm_grid"]
 
 
 def slm_grid(size: float | None = None, n: int = 2048, *, pitch: float | None = None) -> tuple[np.ndarray, np.ndarray]:

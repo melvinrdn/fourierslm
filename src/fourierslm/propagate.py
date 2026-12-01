@@ -38,6 +38,24 @@ def _fft_size(n):
     return m
 
 
+def _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype):
+    """Sizes, signs and phase factors that `focus` and `focus_inverse` share, checking that x is a focal grid of X."""
+    if not (np.array_equal(X, Y) and np.array_equal(x, y)):
+        raise ValueError("the grids must be square, Y = X and y = x")
+    n, m = len(X), len(x)
+    pitch = (X[-1] - X[0]) / (n - 1)
+    N = round(wavelength * f / (pitch * (x[1] - x[0])))
+    grid = (np.arange(m) - m // 2) * wavelength * f / (N * pitch)
+    if N % 2 or N < max(n, m) or not np.allclose(x, grid, rtol=1e-9, atol=0):
+        raise ValueError("x is not a focal grid of X at this wavelength and focal length, make it with focus_grid")
+    k = 2 * np.pi / wavelength
+    L = f if slm_distance is None else slm_distance
+    a, b = N // 2 - n // 2, N // 2 - m // 2  # first SLM pixel and first focal sample in the N × N grid
+    sign = (-1.0) ** np.arange(a, a + n)  # with the signs after the FFT, puts the axis on index N // 2 in both planes
+    after = ((-1.0) ** (np.arange(b, b + m) + N // 2) * np.exp(1j * k * (1 - L / f) * x**2 / (2 * f))).astype(dtype)
+    return n, m, N, pitch, a, b, sign, after
+
+
 def focus(
     E: np.ndarray,
     X: np.ndarray,
@@ -79,27 +97,76 @@ def focus(
     ValueError
         If the grids are not square, or x is not a focal grid of X at this wavelength and focal length.
     """
-    if not (np.array_equal(X, Y) and np.array_equal(x, y)):
-        raise ValueError("the grids must be square, Y = X and y = x")
-    n, m = len(X), len(x)
-    pitch = (X[-1] - X[0]) / (n - 1)
-    N = round(wavelength * f / (pitch * (x[1] - x[0])))
-    grid = (np.arange(m) - m // 2) * wavelength * f / (N * pitch)
-    if N % 2 or N < max(n, m) or not np.allclose(x, grid, rtol=1e-9, atol=0):
-        raise ValueError("x is not a focal grid of X at this wavelength and focal length, make it with focus_grid")
-    k = 2 * np.pi / wavelength
-    L = f if slm_distance is None else slm_distance
     dtype = _dtype(E)
-    a, b = N // 2 - n // 2, N // 2 - m // 2  # first SLM pixel and first focal sample in the N × N grid
-    sign = (-1.0) ** np.arange(a, a + n)  # with the signs after the FFT, puts the axis on index N // 2 in both planes
-    after = ((-1.0) ** (np.arange(b, b + m) + N // 2) * np.exp(1j * k * (1 - L / f) * x**2 / (2 * f))).astype(dtype)
-
+    n, m, N, pitch, a, b, sign, after = _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype)
     G = np.zeros((N, N), dtype)
     view = G[a : a + n, a : a + n]
     np.multiply(E, sign[:, None], out=view)
     view *= (sign * pitch**2 / (1j * wavelength * f)).astype(dtype)
     G = scipy.fft.fft2(G, overwrite_x=True, workers=-1)[b : b + m, b : b + m]
     return G * after[:, None] * after
+
+
+def focus_inverse(
+    G: np.ndarray,
+    X: np.ndarray,
+    Y: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    wavelength: float,
+    f: float,
+    slm_distance: float | None = None,
+) -> np.ndarray:
+    """Field on the SLM that `focus` maps to the field G, by one FFT.
+
+    The inverse of `focus` when x is the whole focal plane (``pad=1``, no window). With a larger pad or a window, it
+    keeps what `focus` can see of the field on the SLM, so that ``focus_inverse(focus(E))`` is E without the spatial
+    frequencies the window leaves out. It is the adjoint of `focus` divided by the squared norm that makes the two
+    inverse of each other in the first case.
+
+    Parameters
+    ----------
+    G : ndarray
+        Field in the back focal plane [√(W/m²)], shape (len(y), len(x)).
+    X, Y, x, y, wavelength, f, slm_distance
+        As in `focus`.
+
+    Returns
+    -------
+    ndarray
+        Field [√(W/m²)] on the SLM, shape (n, n).
+
+    Raises
+    ------
+    ValueError
+        If the grids are not square, or x is not a focal grid of X at this wavelength and focal length.
+    """
+    dtype = _dtype(G)
+    n, m, N, pitch, a, b, sign, after = _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype)
+    H = np.zeros((N, N), dtype)
+    np.multiply(G, np.conj(after)[:, None] * np.conj(after), out=H[b : b + m, b : b + m])
+    E = scipy.fft.ifft2(H, overwrite_x=True, workers=-1)[a : a + n, a : a + n]
+    E *= sign[:, None]
+    E *= (sign * 1j * wavelength * f / pitch**2).astype(dtype)
+    return E
+
+
+def _transfer(shape, pitch, wavelength, zs, bandlimit, dtype):
+    """Yield the transfer function of `free`, on the FFT grid of an array of this shape, for each distance in zs."""
+    ny, nx = shape
+    k = 2 * np.pi / wavelength
+    fx, fy = scipy.fft.fftfreq(nx, pitch)[None, :], scipy.fft.fftfreq(ny, pitch)[:, None]
+    s2 = (wavelength * fx) ** 2 + (wavelength * fy) ** 2
+    propagating = s2 < 1
+    kz_minus_k = -k * s2 / (1 + np.sqrt(np.where(propagating, 1 - s2, 1)))  # without the cancellation of k_z − k
+    for z in zs:
+        keep = propagating
+        if bandlimit:
+            keep = keep & (wavelength * np.abs(fx) * np.hypot(1, 2 * z / (nx * pitch)) <= 1)
+            keep &= wavelength * np.abs(fy) * np.hypot(1, 2 * z / (ny * pitch)) <= 1
+        H = _expi(z * kz_minus_k, dtype)
+        H *= keep
+        yield H
 
 
 def free(E: np.ndarray, pitch: float, wavelength: float, z: float | np.ndarray, bandlimit: bool = True) -> np.ndarray:
@@ -128,23 +195,11 @@ def free(E: np.ndarray, pitch: float, wavelength: float, z: float | np.ndarray, 
     ndarray
         Field [√(W/m²)] on the same grid, shape (ny, nx) like E, or (len(z), ny, nx) for a scan.
     """
-    k = 2 * np.pi / wavelength
-    dtype = _dtype(E)
-    ny, nx = E.shape
-    fx, fy = scipy.fft.fftfreq(nx, pitch)[None, :], scipy.fft.fftfreq(ny, pitch)[:, None]
-    s2 = (wavelength * fx) ** 2 + (wavelength * fy) ** 2
-    propagating = s2 < 1
-    kz_minus_k = -k * s2 / (1 + np.sqrt(np.where(propagating, 1 - s2, 1)))  # without the cancellation of k_z − k
-    G = scipy.fft.fft2(E, workers=-1)
     zs = np.atleast_1d(z)
-    out = np.empty((len(zs), ny, nx), dtype)
-    for i, zi in enumerate(zs):
-        keep = propagating
-        if bandlimit:
-            keep = keep & (wavelength * np.abs(fx) * np.hypot(1, 2 * zi / (nx * pitch)) <= 1)
-            keep &= wavelength * np.abs(fy) * np.hypot(1, 2 * zi / (ny * pitch)) <= 1
-        H = _expi(zi * kz_minus_k, dtype)
-        H *= keep
+    dtype = _dtype(E)
+    G = scipy.fft.fft2(E, workers=-1)
+    out = np.empty((len(zs), *E.shape), dtype)
+    for i, H in enumerate(_transfer(E.shape, pitch, wavelength, zs, bandlimit, dtype)):
         H *= G
         out[i] = scipy.fft.ifft2(H, overwrite_x=True, workers=-1)
     return out[0] if np.ndim(z) == 0 else out

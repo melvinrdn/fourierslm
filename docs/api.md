@@ -27,5 +27,12 @@
 
 ```{eval-rst}
 .. automodule:: fourierslm.propagate
-   :members: focus, free
+   :members: focus, focus_inverse, free
+```
+
+## fourierslm.retrieval
+
+```{eval-rst}
+.. automodule:: fourierslm.retrieval
+   :members: design, stack, complex_fidelity, Design, Stack
 ```

@@ -4,7 +4,8 @@
 [![Docs](https://github.com/melvinrdn/fourierslm/actions/workflows/docs.yml/badge.svg)](https://melvinrdn.github.io/fourierslm)
 
 Fourier optics of a phase-only SLM: the beam on the SLM, its phase pattern, and the field it makes in the focal region
-of a lens, in physical units.
+of a lens, in physical units. It also retrieves the phase that makes a wanted focus, and the field on every plane of a
+stack of simulated or measured images.
 
 **Documentation:** https://melvinrdn.github.io/fourierslm
 

@@ -147,3 +147,27 @@ def test_complex64(E):
     ref = propagate.focus(E, X, Y, x, y, LAM, F, slm_distance=0.12)
     assert np.abs(M - ref).max() < 1e-5 * np.abs(ref).max()
     assert propagate.free(E32, PITCH, LAM, 0.01).dtype == np.complex64
+
+
+def random_field(n, seed=0):
+    rng = np.random.default_rng(seed)
+    return rng.standard_normal((n, n)) + 1j * rng.standard_normal((n, n))
+
+
+def test_focus_inverse_inverts_focus_on_the_whole_plane():
+    Xs, Ys = slm_grid(n=128, pitch=PITCH)
+    u, _ = focus_grid(Xs, Ys, LAM, F, pad=1)
+    E = random_field(128)
+    G = propagate.focus(E, Xs, Ys, u, u, LAM, F, 0.12)
+    back = propagate.focus_inverse(G, Xs, Ys, u, u, LAM, F, 0.12)
+    assert np.allclose(back, E, rtol=0, atol=1e-12 * np.abs(E).max())
+
+
+@pytest.mark.parametrize(("pad", "window"), [(2, None), (1.5, 3e-3)])
+def test_focus_inverse_is_the_adjoint_of_focus(pad, window):
+    Xs, Ys = slm_grid(n=128, pitch=PITCH)
+    u, _ = focus_grid(Xs, Ys, LAM, F, pad=pad, window=window)
+    E, g = random_field(128), random_field(len(u), seed=1)
+    lhs = np.vdot(g, propagate.focus(E, Xs, Ys, u, u, LAM, F))
+    rhs = ((Xs[1] - Xs[0]) / (u[1] - u[0])) ** 2 * np.vdot(propagate.focus_inverse(g, Xs, Ys, u, u, LAM, F), E)
+    assert abs(lhs - rhs) < 1e-10 * abs(lhs)
