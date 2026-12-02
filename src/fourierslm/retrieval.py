@@ -125,7 +125,8 @@ def design(
     propagates it back by `propagate.focus_inverse` and imposes the beam on the SLM, keeping the phases. The geometry
     is that of `propagate.focus`, so the phase returned gives the field of the result when put in `slm_field` and
     `propagate.focus`. With ``pad=1`` in `focus_grid` the two propagations are exact inverses and an iteration costs two
-    FFTs of n × n. The default pad of 2 costs four times as much.
+    FFTs of n × n. The default pad of 2 costs four times as much. On a rectangular SLM or a fine focal window, the
+    iterations take the matrix FT, built once.
 
     The methods differ in the constraint at the focus:
 
@@ -172,8 +173,7 @@ def design(
     Raises
     ------
     ValueError
-        If the method is unknown, `signal` is missing, `mixing` is outside [0, 1], or the grids are not those of
-        `propagate.focus`.
+        If the method is unknown, `signal` is missing, or `mixing` is outside [0, 1].
     """
     if method not in _METHODS:
         raise ValueError(f"method must be one of {', '.join(_METHODS)}, got {method!r}")
@@ -184,7 +184,7 @@ def design(
     if max_iter < 1:
         raise ValueError("max_iter must be at least 1")
 
-    geometry = (X, Y, x, y, wavelength, f, slm_distance)
+    forward, inverse = propagate._transform(X, Y, x, y, wavelength, f, slm_distance)
     amp = np.sqrt(np.asarray(beam))
     dtype = np.result_type(amp.dtype, np.complex64)
     sig = None if signal is None else np.asarray(signal) > 0
@@ -192,7 +192,7 @@ def design(
     if method == "complex":
         T = np.asarray(target, dtype)
         if phase_guess is None:
-            phase_guess = np.angle(propagate.focus_inverse(T, *geometry))
+            phase_guess = np.angle(inverse(T))
         norm = np.vdot(T[sig], T[sig])
 
         def constrain(G):
@@ -202,7 +202,8 @@ def design(
             return G, float(cost)
 
     else:
-        power = np.sum(beam) * ((X[-1] - X[0]) / (len(X) - 1) / (x[1] - x[0])) ** 2  # Σ|E|² on the focal grid
+        area = (X[1] - X[0]) * (Y[1] - Y[0]) / ((x[1] - x[0]) * (y[1] - y[0]))  # SLM pixel over focal sample
+        power = np.sum(beam) * abs(area)  # Σ|E|² on the focal grid
         T = np.clip(np.asarray(target, amp.dtype), 0, None)
         A = np.sqrt(T * float(power / T.sum()))
         scored = np.ones(A.shape, bool) if sig is None or not sig.any() else sig
@@ -226,13 +227,13 @@ def design(
     E = (amp * np.exp(1j * phase_guess)).astype(dtype)
     history, previous = [], None
     for _ in range(max_iter):
-        G, cost = constrain(propagate.focus(E, *geometry))
+        G, cost = constrain(forward(E))
         history.append(cost)
         if previous is not None and abs(cost - previous) < tol:
             break
         previous = cost
-        E = amp * _phasor(propagate.focus_inverse(G, *geometry))
-    return Design(np.angle(E), propagate.focus(E, *geometry), history, len(history))
+        E = amp * _phasor(inverse(G))
+    return Design(np.angle(E), forward(E), history, len(history))
 
 
 def stack(

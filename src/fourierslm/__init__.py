@@ -1,35 +1,51 @@
-"""Fourier optics of a phase-only SLM: beam intensities, phase patterns and propagation to the focus of a lens."""
+"""Fourier optics of a phase-only SLM: beam, phase patterns, propagation to a focus, phase retrieval and analysis."""
 
 import numpy as np
 
-from . import intensity, phase, propagate, retrieval
+from . import analysis, intensity, phase, propagate, retrieval
 from .propagate import _fft_size
 
-__all__ = ["focus_grid", "intensity", "peak_power", "phase", "propagate", "retrieval", "slm_field", "slm_grid"]
+__all__ = [
+    "analysis",
+    "focus_grid",
+    "intensity",
+    "peak_power",
+    "phase",
+    "propagate",
+    "retrieval",
+    "slm_field",
+    "slm_grid",
+]
 
 
-def slm_grid(size: float | None = None, n: int = 2048, *, pitch: float | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Coordinates on the SLM, a square of n × n pixels with the axis on pixel n // 2.
+def slm_grid(
+    size: float | None = None, n: int | tuple[int, int] = 2048, *, pitch: float | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Coordinates on the SLM, a square of n × n pixels or a panel of nx × ny, with the axis on pixel n // 2.
 
     Choosing the grid. The size must hold the beam, at least 4 beam radii for a Gaussian. With the size fixed, the
     number of points sets the field of view at the focus, n·λf/(2·size). A bigger field of view needs more points. With
     n fixed, the size sets the detail at the focus, λf/(2·size). Finer detail needs a bigger size, and 20 times the beam
-    radius gives about 0.08·w₀. Give `pitch` instead of `size` only when the SLM pixels matter, as for stochastic
-    holograms or quantization. Then size = n·pitch. The values at the focus are for the default pad 2 of `focus_grid`.
+    radius gives about 0.08·w₀. Give `pitch` instead of `size` when the SLM pixels matter, as for a real panel,
+    stochastic holograms or quantization. The values at the focus are for the default pad 2 of `focus_grid`.
+
+    A real panel is ``slm_grid(n=(1920, 1200), pitch=8e-6)``. Its axis is on pixel (960, 600), half a pixel from the
+    center of the panel. Other conventions, such as the centered linspace of an SLM driver, work as well, since every
+    function takes any uniform 1D coordinates.
 
     Parameters
     ----------
     size : float, optional
-        Side of the square [m]. Give it or `pitch`.
-    n : int, default 2048
-        Number of pixels along each side.
+        Width of the SLM along X [m], n·pitch. Give it or `pitch`.
+    n : int or tuple of int, default 2048
+        Number of pixels along each side, or (nx, ny) for a rectangular panel.
     pitch : float, optional
         Pixel pitch [m], instead of `size`.
 
     Returns
     -------
     X, Y : ndarray
-        Coordinates (i − n // 2)·pitch of the pixels i = 0 … n − 1 [m], X = Y.
+        Coordinates (i − n // 2)·pitch of the pixels i = 0 … n − 1 [m], of lengths nx and ny.
 
     Raises
     ------
@@ -38,8 +54,9 @@ def slm_grid(size: float | None = None, n: int = 2048, *, pitch: float | None = 
     """
     if (size is None) == (pitch is None):
         raise ValueError("give size or pitch, not both")
-    X = (np.arange(n) - n // 2) * (size / n if pitch is None else pitch)
-    return X, X.copy()
+    nx, ny = (n, n) if np.ndim(n) == 0 else n
+    pitch = size / nx if pitch is None else pitch
+    return (np.arange(nx) - nx // 2) * pitch, (np.arange(ny) - ny // 2) * pitch
 
 
 def focus_grid(
@@ -51,7 +68,8 @@ def focus_grid(
     The n samples around the axis are kept, so the window is n·λf/(N·pitch). With pad 2, the pitch is λf/(2·size) and
     the window is the central half of the plane the SLM reaches, λf/pitch. With pad 1, it is the whole plane at twice
     the pitch. `window` keeps a smaller square around the axis, so that `propagate.focus` computes only that part, as
-    before a scan through the focus by `propagate.free`.
+    before a scan through the focus by `propagate.free`. The FFT needs a square SLM. For a rectangular one, choose x and
+    y freely, such as ``np.arange(-200, 201) * 1e-6``, and `propagate.focus` uses the matrix Fourier transform.
 
     Parameters
     ----------
@@ -77,7 +95,7 @@ def focus_grid(
         If the grid is not square.
     """
     if not np.array_equal(X, Y):
-        raise ValueError("the grid must be square, Y = X")
+        raise ValueError("focus_grid needs a square SLM, Y = X. For a rectangular one, choose x and y freely")
     n = len(X)
     pitch = (X[-1] - X[0]) / (n - 1)
     N = _fft_size(int(np.ceil(pad * n)))

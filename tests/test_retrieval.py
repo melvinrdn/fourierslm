@@ -32,6 +32,19 @@ def test_complex_design_makes_a_vortex():
     assert retrieval.complex_fidelity(made_by(r.phase), target, signal) > 0.98
 
 
+def test_design_on_a_rectangular_slm_and_a_fine_window():
+    """Two spots 0.6 mm apart, sampled every 25 µm, from a panel of 128 × 96 pixels, through the matrix FT."""
+    Xr, Yr = slm_grid(n=(128, 96), pitch=8e-6)
+    beam = intensity.gaussian(Xr, Yr, 0.15e-3)  # focus radius 0.11 mm
+    u = np.arange(-32, 33) * 25e-6
+    uu, vv = np.meshgrid(u, u)
+    target = sum(np.exp(-((uu - s) ** 2 + vv**2) / (2 * (80e-6) ** 2)) for s in (-0.3e-3, 0.3e-3))
+    r = retrieval.design(beam, target, Xr, Yr, u, u, LAM, 0.05, method="weighted", max_iter=100)
+    made = propagate.focus(slm_field(beam, r.phase), Xr, Yr, u, u, LAM, 0.05)
+    assert r.phase.shape == (96, 128) and np.allclose(r.field, made, rtol=0, atol=1e-9 * np.abs(made).max())
+    assert np.corrcoef(np.abs(r.field).ravel() ** 2, target.ravel())[0, 1] > 0.95
+
+
 def test_design_runs_in_single_precision():
     r = retrieval.design(BEAM.astype(np.float32), SPOTS.astype(np.float32), X, Y, x, x, LAM, F, max_iter=5)
     assert r.field.dtype == np.complex64

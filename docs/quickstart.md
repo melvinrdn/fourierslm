@@ -18,8 +18,9 @@ dependencies are numpy and scipy.
   and $|E|^2$ is the peak intensity.
 - The plane wave is $e^{i(kz - \omega t)}$, so a phase that grows along $+X$ on the SLM moves the focus toward $+x$.
   The constant phase $e^{ikz}$ of the carrier is left out.
-- Grids are square. `slm_grid` gives the coordinates (X, Y) on the SLM, `focus_grid` the coordinates (x, y) at the
-  focus, both 1D with the axis on index `n // 2`, and fields have the shape `(n, n)`.
+- Coordinates are 1D and fields have the shape `(len(Y), len(X))`. `slm_grid` gives the coordinates (X, Y) on the SLM,
+  a square or a rectangular panel, and `focus_grid` the coordinates (x, y) at the focus of a square SLM, both with the
+  axis on index `n // 2`. Any other uniform grids work too.
 - The widths of the `intensity` functions are radii of the intensity at 1/e².
 - Fields in complex64 are propagated in complex64, about twice as fast, with errors around 10⁻⁶.
 
@@ -33,8 +34,10 @@ dependencies are numpy and scipy.
 - With n fixed, the size sets the detail at the focus, $\lambda f/(2\,\mathrm{size})$. Finer detail needs a bigger
   size, and 20 times the beam radius gives about $0.08\,w_0$.
 
-Give `pitch` instead of `size` only when the SLM pixels matter, as for stochastic holograms or quantization. Then the
-size is n times the pitch, `slm_grid(n=2048, pitch=8e-6)`.
+Give `pitch` instead of `size` when the SLM pixels matter, as for stochastic holograms or quantization. Then the size
+is n times the pitch, `slm_grid(n=2048, pitch=8e-6)`. A real panel is `slm_grid(n=(1920, 1200), pitch=8e-6)`, and
+`propagate.focus` then takes the matrix Fourier transform on a focal window of your choice, as the
+[user guide](user_guide/propagation.md) shows.
 
 ## Example
 

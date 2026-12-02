@@ -170,6 +170,133 @@ def radial_step(
     return np.where(x**2 + y**2 <= radius**2, inner, outer)
 
 
+def _shares(patterns, powers):
+    """Share s_i ∝ √P_i of the SLM that each pattern takes, so that its power comes out ∝ P_i."""
+    P = np.ones(len(patterns)) if powers is None else np.asarray(powers, float)
+    if P.shape != (len(patterns),) or (P < 0).any() or not P.any():
+        raise ValueError("give one power per pattern, none negative and not all 0")
+    s = np.sqrt(P)
+    return s / s.sum()
+
+
+def multiplex(
+    X: np.ndarray,
+    Y: np.ndarray,
+    patterns: list,
+    powers: list | None = None,
+    *,
+    patch: float | None = None,
+    rotation: float = 0.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Several patterns on one SLM, each on a random part of a grid of square patches.
+
+    The random mask encoding of Davis and Cottrell, Opt. Lett. 19, 496 (1994). Each patch takes one pattern, drawn with
+    the probability s_i ∝ √P_i, so that the field of pattern i holds the share s_i of the beam and its power at the
+    focus is proportional to P_i. The rest of the light goes to a halo about λf/patch wide. The grid turns by `rotation`
+    about the axis, and each patch keeps its draw when it turns. Turn the grid with the patterns to turn the hologram
+    rigidly.
+
+    Parameters
+    ----------
+    X, Y : ndarray
+        1D coordinates [m].
+    patterns : list of ndarray or float
+        Phase patterns to multiplex [rad], such as gratings to several foci.
+    powers : list of float, optional
+        Power of each pattern at the focus, in any units. Equal by default.
+    patch : float, optional
+        Side of the square patches [m], a whole number of pixels such as ``16 * pitch``. One pixel by default.
+    rotation : float, default 0
+        Rotation of the grid of patches about the axis [rad], counterclockwise.
+    seed : int, default 0
+        Seed of the random draws.
+
+    Returns
+    -------
+    ndarray
+        Phase [rad], on each patch that of its pattern.
+
+    Raises
+    ------
+    ValueError
+        If the powers do not match the patterns, are negative or all 0.
+    """
+    s = _shares(patterns, powers)
+    X, Y = np.asarray(X)[None, :], np.asarray(Y)[:, None]
+    patch = abs(X[0, 1] - X[0, 0]) if patch is None else patch
+    U, V = X * np.cos(rotation) + Y * np.sin(rotation), -X * np.sin(rotation) + Y * np.cos(rotation)
+    h = int(np.hypot(np.abs(X).max(), np.abs(Y).max()) / patch) + 2  # half side of the table, beyond the farthest patch
+    table = np.random.default_rng(seed).random((2 * h, 2 * h))  # one draw per patch, indexed by its position
+    draw = table[np.floor(V / patch).astype(int) + h, np.floor(U / patch).astype(int) + h]
+    choice = np.minimum(np.searchsorted(np.cumsum(s), draw, side="right"), len(s) - 1)
+    return np.select([choice == i for i in range(len(s))], patterns)
+
+
+def multiplex_mean(patterns: list, powers: list | None = None) -> np.ndarray:
+    """Mean of exp(iφ) over the random patches of `multiplex`, Σ s_i·exp(iφ_i).
+
+    The field of a multiplexed hologram without its halo: the patterns with their shares s_i of the beam, as if each
+    patch were split between them. Give ``np.sqrt(intensity) * multiplex_mean(patterns, powers)`` to `propagate` in
+    place of `fourierslm.slm_field`.
+
+    Parameters
+    ----------
+    patterns, powers
+        As in `multiplex`.
+
+    Returns
+    -------
+    ndarray
+        Complex transmission, of modulus at most 1.
+
+    Raises
+    ------
+    ValueError
+        If the powers do not match the patterns, are negative or all 0.
+    """
+    return sum(s * np.exp(1j * np.asarray(p)) for s, p in zip(_shares(patterns, powers), patterns, strict=True))
+
+
+def double_phase(
+    field: np.ndarray, beam: np.ndarray, percentile: float = 100.0, region: np.ndarray | None = None, cell: int = 1
+) -> np.ndarray:
+    """Phase that writes a complex field on the SLM, by the double-phase checkerboard of Arrizón et al.
+
+    The transmission a·exp(iψ), with ψ the phase of the field and a = abs(field)/√beam scaled to [0, 1], becomes
+    ψ + arccos a and ψ − arccos a on the two halves of a checkerboard. Two neighbouring cells average to a·exp(iψ), and
+    the rest goes to four orders at (±λf/(2·cell·pitch), ±λf/(2·cell·pitch)) in the focal plane, away from a target near
+    the axis. The SLM only attenuates, so the field comes out up to a factor, V. Arrizón et al., J. Opt. Soc. Am. A 24,
+    3500 (2007).
+
+    Parameters
+    ----------
+    field : ndarray
+        Field wanted just after the SLM, in any units, such as `propagate.focus_inverse` of a target at the focus.
+    beam : ndarray
+        Intensity of the beam on the SLM [W/m²], of the same shape.
+    percentile : float, default 100
+        Percentile of abs(field)/√beam that becomes a = 1, larger values are clipped. 100 clips nothing and gives the
+        best fidelity, lower values trade fidelity for efficiency.
+    region : ndarray, optional
+        Boolean mask of the pixels where the percentile is taken, the whole SLM by default. A disk keeps the clip level
+        when the target turns.
+    cell : int, default 1
+        Side of the cells of the checkerboard [pixels]. Larger cells suffer less from the crosstalk between pixels, and
+        their orders come closer to the axis.
+
+    Returns
+    -------
+    ndarray
+        Phase [rad].
+    """
+    amp = np.sqrt(np.asarray(beam, float))
+    ratio = np.divide(np.abs(field), amp, out=np.zeros(amp.shape), where=amp > 0)
+    a = np.clip(ratio / np.percentile(ratio if region is None else ratio[region], percentile), 0, 1)
+    iy, ix = np.indices(a.shape)
+    return np.angle(field) + np.where((iy // cell + ix // cell) % 2, -1.0, 1.0) * np.arccos(a)
+
+
 def wrap(phase: np.ndarray) -> np.ndarray:
     """Wrap a phase into [0, 2π).
 

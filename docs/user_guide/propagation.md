@@ -19,33 +19,35 @@ $L = f$, the default. Over a single focus it is small, but across a pattern of s
 
 | function | gives | method |
 |---|---|---|
-| `focus_grid(X, Y, wavelength, f, pad, window)` | the coordinates in the back focal plane | |
-| `focus(E, X, Y, x, y, wavelength, f, slm_distance)` | the field on (x, y) | FFT of the padded SLM |
-| `MatrixFourierTransform(X, Y, x, y, wavelength, f, slm_distance)` | the same, for a rectangular SLM and any (x, y) | two matrix products |
+| `focus_grid(X, Y, wavelength, f, pad, window)` | the coordinates in the back focal plane of a square SLM | |
+| `focus(E, X, Y, x, y, wavelength, f, slm_distance)` | the field on (x, y) | FFT on `focus_grid`, matrix FT otherwise |
+| `focus_inverse(G, X, Y, x, y, wavelength, f, slm_distance)` | the field on the SLM that `focus` maps to G | the same |
+| `MatrixFourierTransform(X, Y, x, y, wavelength, f, slm_distance)` | `focus` and `focus_inverse` for many fields | two matrix products |
 | `free(E, pitch, wavelength, z)` | the field after free propagation, in one plane or a scan in z | angular spectrum |
 
-`focus` evaluates the FT by one FFT of the SLM field, zero-padded to $N \times N$. `focus_grid` sets $N$, `pad` times
-the number of points n of the SLM, 2 by default, and keeps the n samples around the axis. Their pitch is
-$\lambda f/(Np)$ for pixels of pitch $p$. With `pad=2`, the window is the central half of the plane the SLM reaches,
-$\lambda f/p$. With `pad=1`, it is the whole plane at twice the pitch. `focus` reads $N$ back from the pitch of x, so
-the padding is chosen once. It raises an error if x is not a focal grid of X at this wavelength and focal length.
+On a square SLM and the grid of `focus_grid`, `focus` evaluates the FT by one FFT of the SLM field, zero-padded to
+$N \times N$. `focus_grid` sets $N$, `pad` times the number of points n of the SLM, 2 by default, and keeps the n
+samples around the axis. Their pitch is $\lambda f/(Np)$ for pixels of pitch $p$. With `pad=2`, the window is the
+central half of the plane the SLM reaches, $\lambda f/p$. With `pad=1`, it is the whole plane at twice the pitch.
+`focus` reads $N$ back from the pitch of x, so the padding is chosen once.
 
 `focus_grid(..., window=a)` keeps only a square of side `a` around the axis, and `focus` then gives the field on that
 window only.
 
-`MatrixFourierTransform` computes the same FT as two matrix products [2]. Use it instead of `focus` when the SLM is
-rectangular, or when the focal window needs samples finer than $\lambda f/(Np)$, such as 1 µm over a few hundred µm,
-which the FFT would only reach with a huge padding. X and Y may have different lengths, and x and y are any uniform
-grids. The kernels are built once, and its methods `focus` and `focus_inverse` then take only the field, which pays
-when many holograms go through the same grids. A call costs about len(x)·len(X)·len(Y) operations, so `focus` stays
-the faster choice for the whole focal plane.
+On any other grids, `focus` computes the same FT as two matrix products, the matrix Fourier transform [2]. It is the
+way for a rectangular SLM, or for a focal window with samples finer than $\lambda f/(Np)$, such as 1 µm over a few
+hundred µm, which the FFT would only reach with a huge padding. X and Y may have different lengths, and x and y are any
+uniform grids. A call costs about len(x)·len(X)·len(Y) operations, so the FFT stays the faster choice for the whole
+focal plane. `MatrixFourierTransform` builds the kernels of the matrix FT once, and its methods `focus` and
+`focus_inverse` then take only the field, which pays when many holograms go through the same grids.
 
 ```python
-X, _ = fs.slm_grid(n=1920, pitch=8e-6)
-Y, _ = fs.slm_grid(n=1200, pitch=8e-6)  # 1920 × 1200 pixels of 8 µm
-x = (np.arange(401) - 200) * 1e-6  # ±200 µm in steps of 1 µm
-mft = fs.propagate.MatrixFourierTransform(X, Y, x, x, wavelength=1030e-9, f=0.5)
-E_focus = mft.focus(E_slm)  # E_slm of shape (1200, 1920), E_focus of shape (401, 401)
+X, Y = fs.slm_grid(n=(1920, 1200), pitch=8e-6)  # 1920 × 1200 pixels of 8 µm
+x = np.arange(-200, 201) * 1e-6  # ±200 µm in steps of 1 µm
+E_focus = fs.propagate.focus(E_slm, X, Y, x, x, wavelength=1030e-9, f=0.5)  # E_slm of shape (1200, 1920)
+
+mft = fs.propagate.MatrixFourierTransform(X, Y, x, x, wavelength=1030e-9, f=0.5)  # for many holograms
+E_focus = mft.focus(E_slm)  # the same field, shape (401, 401)
 ```
 
 `free` uses the exact transfer function $e^{iz(k_z - k)}$, beyond the paraxial approximation, on a fixed periodic grid.

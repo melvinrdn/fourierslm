@@ -20,7 +20,7 @@
 
 ```{eval-rst}
 .. automodule:: fourierslm.phase
-   :members: lens, axicon, grating, vortex, binary, radial_step, wrap, quantize
+   :members: lens, axicon, grating, vortex, binary, radial_step, multiplex, multiplex_mean, double_phase, wrap, quantize
 ```
 
 ## fourierslm.propagate
@@ -38,4 +38,11 @@
 ```{eval-rst}
 .. automodule:: fourierslm.retrieval
    :members: design, stack, complex_fidelity, Design, Stack
+```
+
+## fourierslm.analysis
+
+```{eval-rst}
+.. automodule:: fourierslm.analysis
+   :members: sample_on_circle, phase_winding, azimuthal_phase_slope, oam_spectrum, ring_radius, support_diameter
 ```

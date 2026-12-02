@@ -17,6 +17,14 @@ def test_slm_grid():
             slm_grid(**bad)
 
 
+def test_slm_grid_of_a_rectangular_panel():
+    X6, Y4 = slm_grid(n=(6, 4), pitch=2.0)
+    assert np.array_equal(X6, [-6, -4, -2, 0, 2, 4]) and np.array_equal(Y4, [-4, -2, 0, 2])
+    assert np.array_equal(slm_grid(12.0, n=(6, 4))[1], Y4)
+    with pytest.raises(ValueError, match="square"):
+        focus_grid(X6, Y4, LAM, F)
+
+
 @pytest.mark.parametrize("pad", [2, 1])
 def test_focus_grid_detail_and_window(pad):
     """The pitch at the focus is λf/(pad·size), so the window n times it is λf/(pad·pitch)."""

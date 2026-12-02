@@ -4,8 +4,9 @@
 [![Docs](https://github.com/melvinrdn/fourierslm/actions/workflows/docs.yml/badge.svg)](https://melvinrdn.github.io/fourierslm)
 
 Fourier optics of a phase-only SLM: the beam on the SLM, its phase pattern, and the field it makes in the focal region
-of a lens, in physical units. It also retrieves the phase that makes a wanted focus, and the field on every plane of a
-stack of simulated or measured images.
+of a lens, in physical units, on a square grid or a real rectangular panel. It also retrieves the phase that makes a
+wanted focus and the field on every plane of a stack of simulated or measured images, and measures the charge and the
+orbital angular momentum of vortex beams.
 
 **Documentation:** https://melvinrdn.github.io/fourierslm
 

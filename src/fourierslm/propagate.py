@@ -8,9 +8,10 @@ field on the SLM times a curvature, Goodman (5-19),
 
 with the unitary FT E(k_X, k_Y) = 1/(2π) ∬ E(X, Y) exp[−i(k_X X + k_Y Y)] dX dY. The other planes follow by `free`.
 The plane wave is exp[i(kz − ωt)], fields are in √(W/m²) so that ``abs(E)**2`` is the intensity, and the constant phase
-exp[ik(L + f)] is left out. The grids of `focus` and `focus_inverse` are square, and arrays have the shape (n, n).
-`MatrixFourierTransform` gives the same field on a rectangular SLM and any focal window, by two matrix products.
-Complex64 fields are propagated in complex64, which is about twice as fast, and FFTs run on every core.
+exp[ik(L + f)] is left out. Coordinates are 1D and arrays have the shape (len(Y), len(X)). `focus` takes one FFT on
+the grids of `fourierslm.focus_grid`, and the matrix Fourier transform of `MatrixFourierTransform` on any other, such as
+a rectangular SLM or a fine focal window. Complex64 fields are propagated in complex64, which is about twice as fast,
+and FFTs run on every core.
 """
 
 import numpy as np
@@ -39,22 +40,39 @@ def _fft_size(n):
     return m
 
 
-def _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype):
-    """Sizes, signs and phase factors that `focus` and `focus_inverse` share, checking that x is a focal grid of X."""
-    if not (np.array_equal(X, Y) and np.array_equal(x, y)):
-        raise ValueError("the grids must be square, Y = X and y = x")
+def _fft_size_of(X, Y, x, y, wavelength, f):
+    """Side N of the FFT that samples X on x, or None if x and y are not a focal grid of X from `focus_grid`."""
+    if not (np.array_equal(X, Y) and np.array_equal(x, y)) or len(x) < 2:
+        return None
     n, m = len(X), len(x)
     pitch = (X[-1] - X[0]) / (n - 1)
     N = round(wavelength * f / (pitch * (x[1] - x[0])))
+    # ponytail: FFT up to a pad of 8 and matrix FT beyond, where the FFT grows huge. Compare their costs if it matters.
+    if N % 2 or not max(n, m) <= N <= 8 * max(n, m):
+        return None
     grid = (np.arange(m) - m // 2) * wavelength * f / (N * pitch)
-    if N % 2 or N < max(n, m) or not np.allclose(x, grid, rtol=1e-9, atol=0):
-        raise ValueError("x is not a focal grid of X at this wavelength and focal length, make it with focus_grid")
+    return N if np.allclose(x, grid, rtol=1e-9, atol=0) else None
+
+
+def _geometry(X, x, wavelength, f, slm_distance, N, dtype):
+    """Sizes, signs and phase factors that `focus` and `focus_inverse` share on an FFT of side N."""
+    n, m = len(X), len(x)
+    pitch = (X[-1] - X[0]) / (n - 1)
     k = 2 * np.pi / wavelength
     L = f if slm_distance is None else slm_distance
     a, b = N // 2 - n // 2, N // 2 - m // 2  # first SLM pixel and first focal sample in the N × N grid
     sign = (-1.0) ** np.arange(a, a + n)  # with the signs after the FFT, puts the axis on index N // 2 in both planes
     after = ((-1.0) ** (np.arange(b, b + m) + N // 2) * np.exp(1j * k * (1 - L / f) * x**2 / (2 * f))).astype(dtype)
-    return n, m, N, pitch, a, b, sign, after
+    return n, m, pitch, a, b, sign, after
+
+
+def _transform(X, Y, x, y, wavelength, f, slm_distance):
+    """`focus` and `focus_inverse` on these grids as two functions of the field, with the matrix FT built once."""
+    if _fft_size_of(X, Y, x, y, wavelength, f) is None:
+        mft = MatrixFourierTransform(X, Y, x, y, wavelength, f, slm_distance)
+        return mft.focus, mft.focus_inverse
+    grids = (X, Y, x, y, wavelength, f, slm_distance)
+    return (lambda E: focus(E, *grids)), (lambda G: focus_inverse(G, *grids))
 
 
 def focus(
@@ -67,20 +85,21 @@ def focus(
     f: float,
     slm_distance: float | None = None,
 ) -> np.ndarray:
-    """Field in the back focal plane of the lens, on the grid of `fourierslm.focus_grid`.
+    """Field in the back focal plane of the lens.
 
-    The FT of the field on the SLM, with the prefactor 1/(iλf) and the curvature exp[ik(1 − L/f)(x² + y²)/(2f)], by one
-    FFT of the SLM field zero-padded to N × N. N is read from the pitch λf/(N·pitch) of x, so the padding is chosen
-    once, in `fourierslm.focus_grid`.
+    The FT of the field on the SLM, with the prefactor 1/(iλf) and the curvature exp[ik(1 − L/f)(x² + y²)/(2f)]. On the
+    grid of `fourierslm.focus_grid`, with a pad up to 8, it takes one FFT of the SLM field zero-padded to N × N, with N
+    read from the pitch λf/(N·pitch) of x, so the padding is chosen once. On any other grid, such as a rectangular SLM
+    or a fine focal window, it takes the matrix FT of `MatrixFourierTransform`, better built once for many fields.
 
     Parameters
     ----------
     E : ndarray
-        Field on the SLM [√(W/m²)], shape (n, n).
+        Field on the SLM [√(W/m²)], shape (len(Y), len(X)).
     X, Y : ndarray
         Coordinates on the SLM [m], from `fourierslm.slm_grid`.
     x, y : ndarray
-        Coordinates at the focus [m], from `fourierslm.focus_grid`, with or without a window.
+        Coordinates at the focus [m], from `fourierslm.focus_grid` or any uniform grid.
     wavelength : float
         Wavelength [m].
     f : float
@@ -92,14 +111,12 @@ def focus(
     -------
     ndarray
         Field [√(W/m²)], shape (len(y), len(x)).
-
-    Raises
-    ------
-    ValueError
-        If the grids are not square, or x is not a focal grid of X at this wavelength and focal length.
     """
+    N = _fft_size_of(X, Y, x, y, wavelength, f)
+    if N is None:
+        return MatrixFourierTransform(X, Y, x, y, wavelength, f, slm_distance).focus(E)
     dtype = _dtype(E)
-    n, m, N, pitch, a, b, sign, after = _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype)
+    n, m, pitch, a, b, sign, after = _geometry(X, x, wavelength, f, slm_distance, N, dtype)
     G = np.zeros((N, N), dtype)
     view = G[a : a + n, a : a + n]
     np.multiply(E, sign[:, None], out=view)
@@ -118,12 +135,12 @@ def focus_inverse(
     f: float,
     slm_distance: float | None = None,
 ) -> np.ndarray:
-    """Field on the SLM that `focus` maps to the field G, by one FFT.
+    """Field on the SLM that `focus` maps to the field G.
 
     The inverse of `focus` when x is the whole focal plane (``pad=1``, no window). With a larger pad or a window, it
     keeps what `focus` can see of the field on the SLM, so that ``focus_inverse(focus(E))`` is E without the spatial
     frequencies the window leaves out. It is the adjoint of `focus` divided by the squared norm that makes the two
-    inverse of each other in the first case.
+    inverse of each other in the first case. Like `focus`, it takes one FFT or the matrix FT, depending on the grids.
 
     Parameters
     ----------
@@ -135,15 +152,13 @@ def focus_inverse(
     Returns
     -------
     ndarray
-        Field [√(W/m²)] on the SLM, shape (n, n).
-
-    Raises
-    ------
-    ValueError
-        If the grids are not square, or x is not a focal grid of X at this wavelength and focal length.
+        Field [√(W/m²)] on the SLM, shape (len(Y), len(X)).
     """
+    N = _fft_size_of(X, Y, x, y, wavelength, f)
+    if N is None:
+        return MatrixFourierTransform(X, Y, x, y, wavelength, f, slm_distance).focus_inverse(G)
     dtype = _dtype(G)
-    n, m, N, pitch, a, b, sign, after = _geometry(X, Y, x, y, wavelength, f, slm_distance, dtype)
+    n, m, pitch, a, b, sign, after = _geometry(X, x, wavelength, f, slm_distance, N, dtype)
     H = np.zeros((N, N), dtype)
     np.multiply(G, np.conj(after)[:, None] * np.conj(after), out=H[b : b + m, b : b + m])
     E = scipy.fft.ifft2(H, overwrite_x=True, workers=-1)[a : a + n, a : a + n]
@@ -153,11 +168,12 @@ def focus_inverse(
 
 
 class MatrixFourierTransform:
-    """`focus` and `focus_inverse` on a rectangular SLM and any focal window, by two matrix products.
+    """`focus` and `focus_inverse` on any grids by two matrix products, with the kernels built once for many fields.
 
-    The matrix Fourier transform of Soummer et al., Opt. Express 15, 15935 (2007), with kernels built once that carry
-    the prefactor and the curvature of `focus`, so that a window of a few hundred µm can be sampled every µm. A call
-    costs about len(x)·len(X)·len(Y) operations, so keep `focus` for the whole focal plane.
+    The matrix Fourier transform of Soummer et al., Opt. Express 15, 15935 (2007), with kernels that carry the
+    prefactor and the curvature of `focus`, so that a window of a few hundred µm can be sampled every µm. `focus` uses
+    it by itself on a rectangular SLM or a fine window. Build it once to propagate many fields through the same grids.
+    A call costs about len(x)·len(X)·len(Y) operations, so the FFT of `focus` stays faster for the whole focal plane.
 
     Parameters
     ----------
@@ -185,11 +201,11 @@ class MatrixFourierTransform:
     ):
         k = 2 * np.pi / wavelength
         c = (1 - (f if slm_distance is None else slm_distance) / f) / (2 * f)  # curvature exp(ikc·x²)
-        area = (X[-1] - X[0]) / (len(X) - 1) * (Y[-1] - Y[0]) / (len(Y) - 1)  # of an SLM pixel
+        area = abs((X[-1] - X[0]) / (len(X) - 1) * (Y[-1] - Y[0]) / (len(Y) - 1))  # of an SLM pixel
         Kx = _expi(k * (c * x**2 - np.outer(X, x) / f), np.complex128) * (area / (1j * wavelength * f))
         Ky = _expi(k * (c * y[:, None] ** 2 - np.outer(y, Y) / f), np.complex128)
         self._kernels = Ky, Kx
-        self._inverse = (x[1] - x[0]) * (y[1] - y[0]) / area * Ky.conj().T, Kx.conj().T
+        self._inverse = abs((x[1] - x[0]) * (y[1] - y[0])) / area * Ky.conj().T, Kx.conj().T
 
     def focus(self, E: np.ndarray) -> np.ndarray:
         """Field in the back focal plane, as `fourierslm.propagate.focus`.

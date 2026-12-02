@@ -10,7 +10,8 @@ the same call.
 `design` iterates between the SLM and the focal plane, imposing the beam on the SLM and the target at the focus and
 keeping the phase of each at every step, the Gerchberg-Saxton algorithm [1]. The propagation is `focus`, and the way
 back is `focus_inverse`, so the phase it returns is the one to give to `slm_field`. Take `pad=1` in `focus_grid` for the
-whole focal plane, where the two are exact inverses and an iteration is two FFTs of $n \times n$.
+whole focal plane, where the two are exact inverses and an iteration is two FFTs of $n \times n$. On a rectangular SLM
+or a fine focal window, the same call iterates with the matrix FT, as `focus` does.
 
 | `method` | constraint at the focus |
 |---|---|

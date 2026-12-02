@@ -56,11 +56,16 @@ def test_pad_changes_the_sampling_not_the_field(E):
     assert np.allclose(G1[s1, s1], G2[s2, s2], rtol=0, atol=1e-12 * np.abs(G2).max())
 
 
-def test_focus_rejects_a_wrong_grid(E):
+def test_focus_takes_the_matrix_ft_on_other_grids(E):
+    """Grids that are not a focal pair, a rectangular SLM among them, go through the matrix FT."""
     x_other, _ = focus_grid(X, Y, 800e-9, F)
-    for xs, ys in ((x_other, x_other), (x, -y), (x[:200], y[:200])):
-        with pytest.raises(ValueError):
-            propagate.focus(E, X, Y, xs, ys, LAM, F)
+    for Xs, Ys, xs, ys in ((X, Y, x_other, x_other), (X, Y, x, -y), (X, Y, x[:200], y[:200]), (X, Y[100:400], x, y)):
+        Es = E[: len(Ys)]
+        mft = propagate.MatrixFourierTransform(Xs, Ys, xs, ys, LAM, F, 0.12)
+        G = propagate.focus(Es, Xs, Ys, xs, ys, LAM, F, 0.12)
+        assert np.allclose(G, mft.focus(Es), rtol=0, atol=1e-12 * np.abs(G).max())
+        Gi = propagate.focus_inverse(G, Xs, Ys, xs, ys, LAM, F, 0.12)
+        assert np.allclose(Gi, mft.focus_inverse(G), rtol=0, atol=1e-12 * np.abs(Gi).max())
 
 
 def test_odd_n():
