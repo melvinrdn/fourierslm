@@ -33,7 +33,20 @@ def test_oam_spectrum_of_a_fractional_vortex():
     assert np.allclose(power, sinc2 / sinc2.sum(), atol=0.01)
 
 
+def test_centroid():
+    spot = np.exp(-((U - 12e-6) ** 2 + (V + 7e-6) ** 2) / 15e-6**2)
+    assert np.allclose(analysis.centroid(spot, u, u), (12e-6, -7e-6), atol=1e-9)
+
+
 def test_ring_radius_and_support_diameter():
-    assert abs(analysis.ring_radius(RING, u, u) - 30e-6) < 1e-6
+    assert abs(analysis.ring_radius(RING, u, u) - 30e-6) < 0.3e-6
+    assert abs(analysis.ring_radius(RING, u, u, bins=100, r_max=50e-6) - 30e-6) < 0.6e-6
     disk = (np.hypot(U - 10e-6, V) <= 40e-6).astype(float)
-    assert abs(analysis.support_diameter(disk, u, u, level=0.5) - 80e-6) < 2e-6
+    assert abs(analysis.support_diameter(disk, u, u, level=0.5) - 100e-6) < 2e-6  # about the axis
+    center = analysis.centroid(disk, u, u)
+    assert abs(analysis.support_diameter(disk, u, u, level=0.5, center=center) - 80e-6) < 2e-6
+
+
+def test_ring_radius_about_a_center():
+    ring = np.exp(-(((np.hypot(U - 20e-6, V + 10e-6) - 30e-6) / 10e-6) ** 2))
+    assert abs(analysis.ring_radius(ring, u, u, center=(20e-6, -10e-6)) - 30e-6) < 0.3e-6

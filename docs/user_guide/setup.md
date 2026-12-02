@@ -7,6 +7,8 @@ of the pixels, with the optical axis on pixel `n // 2`. The pitch is size/n. Giv
 SLM pixels matter, as for a real panel, stochastic holograms or quantization. Arrays have the shape `(len(Y), len(X))`.
 
 ```python
+import fourierslm as fs
+
 X, Y = fs.slm_grid(size=20e-3)  # a square of 20 mm, 2048 points
 X, Y = fs.slm_grid(n=(1920, 1200), pitch=8e-6)  # a panel of 1920 × 1200 pixels of 8 µm
 ```
@@ -41,15 +43,20 @@ The `phase` module gives the phase the SLM writes on the beam. The patterns are 
 |---|---|
 | `lens(X, Y, wavelength, f)` | $-k(X^2 + Y^2)/(2f)$ |
 | `axicon(X, Y, wavelength, angle)` | $-kR\sin\alpha$ |
-| `grating(X, Y, wavelength, angle, azimuth)` | $k\sin\theta\,(X\cos\psi + Y\sin\psi)$ |
+| `grating(X, Y, wavelength, angle, rotation)` | $k\sin\theta\,(X\cos\psi + Y\sin\psi)$ |
+| `steer(X, Y, wavelength, f, position)` | $k(x_0 X + y_0 Y)/f$, which moves the focus to $(x_0, y_0)$ |
 | `vortex(X, Y, charge)` | $\ell\psi$ |
 | `binary(X, Y, period, depth)` | stripes of 0 and `depth` |
 | `radial_step(X, Y, radius, inner, outer)` | `inner` inside the radius, `outer` outside |
-| `multiplex(X, Y, patterns, powers)` | each pattern on a random share of square patches |
+| `multiplex(X, Y, patterns, powers)` | each pattern on a random share of square cells |
 | `double_phase(field, beam)` | a complex field, as $\psi \pm \arccos a$ on a checkerboard |
 
-`wrap` brings the sum into [0, 2π) and `quantize` rounds it to the gray levels of the SLM, for display. Neither
-changes the field, since $e^{i\phi}$ only sees the phase modulo 2π.
+An `angle` is the angle of the rays to the optical axis, θ for the grating and α for the axicon. A `rotation` turns a
+pattern about its center, counterclockwise, and the grating then deflects along the azimuth ψ. `steer` is the grating
+given by where it sends the focus of a lens of focal length `f`.
+
+`wrap` brings the sum into [0, 2π) and `quantize` rounds it to the gray levels of the SLM, for display. `wrap` does not
+change the field, since $e^{i\phi}$ only sees the phase modulo 2π.
 
 ```{eval-rst}
 .. plot::
@@ -57,21 +64,21 @@ changes the field, since $e^{i\phi}$ only sees the phase modulo 2π.
    import matplotlib.pyplot as plt
    import numpy as np
 
-   from fourierslm import phase, slm_grid
+   import fourierslm as fs
 
    lam = 1030e-9
-   X, Y = slm_grid(n=400, pitch=8e-6)
+   X, Y = fs.slm_grid(n=400, pitch=8e-6)
    patterns = {
-       "lens, f = 1 m": phase.lens(X, Y, lam, 1.0),
-       "axicon, 1 mrad": phase.axicon(X, Y, lam, 1e-3),
-       "grating, 0.5 mrad at 30°": phase.grating(X, Y, lam, 5e-4, np.pi / 6),
-       "vortex, charge 3": phase.vortex(X, Y, 3),
-       "binary, period 0.4 mm": phase.binary(X, Y, 0.4e-3),
-       "vortex + lens, 4 bits": phase.quantize(phase.vortex(X, Y, 1) + phase.lens(X, Y, lam, 1.0), bits=4),
+       "lens, f = 1 m": fs.phase.lens(X, Y, lam, f=1.0),
+       "axicon, 1 mrad": fs.phase.axicon(X, Y, lam, angle=1e-3),
+       "grating, 0.5 mrad at 30°": fs.phase.grating(X, Y, lam, angle=5e-4, rotation=np.pi / 6),
+       "vortex, charge 3": fs.phase.vortex(X, Y, charge=3),
+       "binary, period 0.4 mm": fs.phase.binary(X, Y, period=0.4e-3),
+       "vortex + lens, 4 bits": fs.phase.quantize(fs.phase.vortex(X, Y, 1) + fs.phase.lens(X, Y, lam, 1.0), bits=4),
    }
    fig, ax = plt.subplots(1, 6, figsize=(12, 2.4))
    for a, (title, p) in zip(ax, patterns.items()):
-       a.imshow(phase.wrap(p), extent=[X[0] * 1e3, X[-1] * 1e3, Y[0] * 1e3, Y[-1] * 1e3], origin="lower",
+       a.imshow(fs.phase.wrap(p), extent=[X[0] * 1e3, X[-1] * 1e3, Y[0] * 1e3, Y[-1] * 1e3], origin="lower",
                 cmap="twilight", vmin=0, vmax=2 * np.pi)
        a.set(title=title, xticks=[], yticks=[])
        a.title.set_fontsize(8)
@@ -80,18 +87,19 @@ changes the field, since $e^{i\phi}$ only sees the phase modulo 2π.
 
 ## Several foci and complex fields
 
-`multiplex(X, Y, patterns, powers)` puts several patterns on one SLM by random mask encoding [1]. Each patch of a square
+`multiplex(X, Y, patterns, powers)` puts several patterns on one SLM by random mask encoding [1]. Each cell of a square
 grid takes one of the patterns, drawn with the probability $s_i \propto \sqrt{P_i}$ for the powers $P_i$. The field of
 pattern $i$ then holds the share $s_i$ of the beam, and its power at the focus is proportional to $P_i$. The rest,
-$1 - \sum_i s_i^2$ of the power for separate foci, goes to a halo about $\lambda f/\mathrm{patch}$ wide. `patch` sets
-the side of the patches, one pixel by default. `rotation` turns the grid of patches about the axis, and each patch keeps
-its pattern as it turns, so a hologram turned with its patterns turns rigidly. `multiplex_mean(patterns, powers)` gives
-the field without the halo, $\sum_i s_i e^{i\phi_i}$, to multiply with $\sqrt{I}$ in place of `slm_field`.
+$1 - \sum_i s_i^2$ of the power for separate foci, goes to a halo about $\lambda f/(\mathrm{cell}\,p)$ wide, for cells
+of `cell` pixels of pitch $p$, one pixel by default. `rotation` turns the grid of cells about the axis, and each cell
+keeps its pattern as it turns, so a hologram turned with its patterns turns rigidly. For several foci, the patterns are
+those of `steer`, one per position. `multiplex_mean(patterns, powers)` gives the field without the halo,
+$\sum_i s_i e^{i\phi_i}$, to multiply with $\sqrt{I}$ in place of `slm_field`.
 
 `double_phase(field, beam)` writes a complex field, amplitude and phase, with the phase-only SLM [2]. The field over the
 amplitude of the beam, $a e^{i\psi}$ scaled so that $a \le 1$, becomes $\psi + \arccos a$ and $\psi - \arccos a$ on the
 two halves of a checkerboard. The rest of the light goes to four orders at $\pm\lambda f/(2\,\mathrm{cell}\,p)$ along x
-and y, far from the axis, for cells of `cell` pixels of pitch $p$. For a target at the focus, the field to give is
+and y, far from the axis, with `cell` in pixels as in `multiplex`. For a target at the focus, the field to give is
 `propagate.focus_inverse` of the target. `percentile` below 100 clips the brightest part of $a$, which trades fidelity
 for efficiency.
 
@@ -104,14 +112,15 @@ for efficiency.
 
    import fourierslm as fs
 
-   lam, f, pitch = 1030e-9, 0.2, 8e-6
-   X, Y = fs.slm_grid(n=512, pitch=pitch)
+   lam, f = 1030e-9, 0.2
+   X, Y = fs.slm_grid(n=512, pitch=8e-6)
    x, y = fs.focus_grid(X, Y, lam, f, window=1.5e-3)
    beam = fs.intensity.gaussian(X, Y, 1.2e-3)
 
    # three foci 0.4 mm from the axis, with the powers 1, 2 and 3
-   gratings = [fs.phase.grating(X, Y, lam, np.arcsin(0.4e-3 / f), a) for a in np.radians([90, 210, 330])]
-   hologram = fs.phase.multiplex(X, Y, gratings, powers=[1, 2, 3], patch=4 * pitch)
+   positions = [(0.4e-3 * np.cos(a), 0.4e-3 * np.sin(a)) for a in np.radians([90, 210, 330])]
+   gratings = [fs.phase.steer(X, Y, lam, f, position) for position in positions]
+   hologram = fs.phase.multiplex(X, Y, gratings, powers=[1, 2, 3], cell=4)
    E_foci = fs.propagate.focus(fs.slm_field(beam, hologram), X, Y, x, y, lam, f)
 
    # a ring of charge 2 at the focus, amplitude and phase

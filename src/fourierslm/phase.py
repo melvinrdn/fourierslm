@@ -1,8 +1,9 @@
 """Phase patterns for the SLM [rad].
 
 The patterns are continuous, not wrapped, so they add. Wrap or quantize the sum only for display. Coordinates X and Y
-are 1D, the arrays have the shape (len(Y), len(X)), and angles are in radians. The sign convention is the plane wave
-exp[i(kz − ωt)], so a pattern that grows along +X steers the beam toward +x.
+are 1D, the arrays have the shape (len(Y), len(X)), and angles are in radians. An `angle` is the angle of the rays to
+the optical axis, and a `rotation` turns a pattern about its center, counterclockwise. The sign convention is the plane
+wave exp[i(kz − ωt)], so a pattern that grows along +X steers the beam toward +x.
 """
 
 import numpy as np
@@ -63,10 +64,11 @@ def axicon(
     return -2 * np.pi / wavelength * np.sin(angle) * np.hypot(x, y)
 
 
-def grating(X: np.ndarray, Y: np.ndarray, wavelength: float, angle: float, azimuth: float = 0.0) -> np.ndarray:
-    """Blazed grating, k sin(angle)·(X cos ψ + Y sin ψ).
+def grating(X: np.ndarray, Y: np.ndarray, wavelength: float, angle: float, rotation: float = 0.0) -> np.ndarray:
+    """Blazed grating, k sin(angle)·(X cos ψ + Y sin ψ), with ψ its rotation.
 
-    Behind a lens of focal length f, it moves the focus to f sin(angle) along the azimuth ψ.
+    Behind a lens of focal length f, it moves the focus to f sin(angle) along the azimuth ψ. `steer` takes the position
+    of the focus instead.
 
     Parameters
     ----------
@@ -76,8 +78,8 @@ def grating(X: np.ndarray, Y: np.ndarray, wavelength: float, angle: float, azimu
         Wavelength [m].
     angle : float
         Deflection angle [rad].
-    azimuth : float, default 0
-        Direction ψ of the deflection [rad], 0 along +x and π/2 along +y.
+    rotation : float, default 0
+        Rotation ψ of the grating [rad], which deflects along +x at 0 and along +y at π/2.
 
     Returns
     -------
@@ -85,7 +87,32 @@ def grating(X: np.ndarray, Y: np.ndarray, wavelength: float, angle: float, azimu
         Phase [rad].
     """
     x, y = _xy(X, Y, (0.0, 0.0))
-    return 2 * np.pi / wavelength * np.sin(angle) * (x * np.cos(azimuth) + y * np.sin(azimuth))
+    return 2 * np.pi / wavelength * np.sin(angle) * (x * np.cos(rotation) + y * np.sin(rotation))
+
+
+def steer(X: np.ndarray, Y: np.ndarray, wavelength: float, f: float, position: tuple[float, float]) -> np.ndarray:
+    """Grating that moves the focus of a lens to a position, k(x₀X + y₀Y)/f.
+
+    One call per focus gives the patterns of a hologram with several foci, for `multiplex`.
+
+    Parameters
+    ----------
+    X, Y : ndarray
+        1D coordinates [m].
+    wavelength : float
+        Wavelength [m].
+    f : float
+        Focal length of the lens after the SLM [m].
+    position : tuple of float
+        Position (x₀, y₀) of the focus in the back focal plane [m].
+
+    Returns
+    -------
+    ndarray
+        Phase [rad].
+    """
+    x, y = _xy(X, Y, (0.0, 0.0))
+    return 2 * np.pi / (wavelength * f) * (position[0] * x + position[1] * y)
 
 
 def vortex(
@@ -102,7 +129,8 @@ def vortex(
     center : tuple of float, default (0, 0)
         Center of the vortex [m].
     rotation : float, default 0
-        Azimuth of the 2πℓ step is π + rotation [rad]. It only shows for a fractional charge.
+        Rotation of the vortex [rad], with its 2πℓ step at the azimuth π + rotation. It only shows for a fractional
+        charge.
 
     Returns
     -------
@@ -116,7 +144,7 @@ def vortex(
     return charge * psi
 
 
-def binary(X: np.ndarray, Y: np.ndarray, period: float, depth: float = np.pi, azimuth: float = 0.0) -> np.ndarray:
+def binary(X: np.ndarray, Y: np.ndarray, period: float, depth: float = np.pi, rotation: float = 0.0) -> np.ndarray:
     """Binary grating, stripes of 0 and depth.
 
     Parameters
@@ -127,8 +155,8 @@ def binary(X: np.ndarray, Y: np.ndarray, period: float, depth: float = np.pi, az
         Period, two stripes [m].
     depth : float, default π
         Phase of every other stripe [rad].
-    azimuth : float, default 0
-        Direction ψ across the stripes [rad], 0 for stripes along y.
+    rotation : float, default 0
+        Rotation of the grating [rad], with stripes along y at 0.
 
     Returns
     -------
@@ -136,7 +164,7 @@ def binary(X: np.ndarray, Y: np.ndarray, period: float, depth: float = np.pi, az
         Phase [rad], 0 on the stripe that starts at the origin.
     """
     x, y = _xy(X, Y, (0.0, 0.0))
-    u = x * np.cos(azimuth) + y * np.sin(azimuth)
+    u = x * np.cos(rotation) + y * np.sin(rotation)
     return depth * (np.floor(2 * u / period + 1e-9) % 2)  # pixels on an edge go to the next stripe, not by rounding
 
 
@@ -185,37 +213,37 @@ def multiplex(
     patterns: list,
     powers: list | None = None,
     *,
-    patch: float | None = None,
+    cell: float = 1,
     rotation: float = 0.0,
     seed: int = 0,
 ) -> np.ndarray:
-    """Several patterns on one SLM, each on a random part of a grid of square patches.
+    """Several patterns on one SLM, each on a random part of a grid of square cells.
 
-    The random mask encoding of Davis and Cottrell, Opt. Lett. 19, 496 (1994). Each patch takes one pattern, drawn with
+    The random mask encoding of Davis and Cottrell, Opt. Lett. 19, 496 (1994). Each cell takes one pattern, drawn with
     the probability s_i ∝ √P_i, so that the field of pattern i holds the share s_i of the beam and its power at the
-    focus is proportional to P_i. The rest of the light goes to a halo about λf/patch wide. The grid turns by `rotation`
-    about the axis, and each patch keeps its draw when it turns. Turn the grid with the patterns to turn the hologram
-    rigidly.
+    focus is proportional to P_i. The rest of the light goes to a halo about λf/(cell·pitch) wide. The grid turns by
+    `rotation` about the axis, and each cell keeps its draw when it turns. Turn the grid with the patterns to turn the
+    hologram rigidly.
 
     Parameters
     ----------
     X, Y : ndarray
         1D coordinates [m].
     patterns : list of ndarray or float
-        Phase patterns to multiplex [rad], such as gratings to several foci.
+        Phase patterns to multiplex [rad], such as those of `steer` to several foci.
     powers : list of float, optional
         Power of each pattern at the focus, in any units. Equal by default.
-    patch : float, optional
-        Side of the square patches [m], a whole number of pixels such as ``16 * pitch``. One pixel by default.
+    cell : float, default 1
+        Side of the square cells [pixels].
     rotation : float, default 0
-        Rotation of the grid of patches about the axis [rad], counterclockwise.
+        Rotation of the grid of cells about the axis [rad].
     seed : int, default 0
         Seed of the random draws.
 
     Returns
     -------
     ndarray
-        Phase [rad], on each patch that of its pattern.
+        Phase [rad], on each cell that of its pattern.
 
     Raises
     ------
@@ -224,20 +252,21 @@ def multiplex(
     """
     s = _shares(patterns, powers)
     X, Y = np.asarray(X)[None, :], np.asarray(Y)[:, None]
-    patch = abs(X[0, 1] - X[0, 0]) if patch is None else patch
+    side = cell * abs(X[0, 1] - X[0, 0])
     U, V = X * np.cos(rotation) + Y * np.sin(rotation), -X * np.sin(rotation) + Y * np.cos(rotation)
-    h = int(np.hypot(np.abs(X).max(), np.abs(Y).max()) / patch) + 2  # half side of the table, beyond the farthest patch
-    table = np.random.default_rng(seed).random((2 * h, 2 * h))  # one draw per patch, indexed by its position
-    draw = table[np.floor(V / patch).astype(int) + h, np.floor(U / patch).astype(int) + h]
+    h = int(np.hypot(np.abs(X).max(), np.abs(Y).max()) / side) + 2  # half side of the table, beyond the farthest cell
+    table = np.random.default_rng(seed).random((2 * h, 2 * h))  # one draw per cell, indexed by its position
+    # pixels on an edge of a cell go to the next cell, not by rounding
+    draw = table[np.floor(V / side + 1e-9).astype(int) + h, np.floor(U / side + 1e-9).astype(int) + h]
     choice = np.minimum(np.searchsorted(np.cumsum(s), draw, side="right"), len(s) - 1)
     return np.select([choice == i for i in range(len(s))], patterns)
 
 
 def multiplex_mean(patterns: list, powers: list | None = None) -> np.ndarray:
-    """Mean of exp(iφ) over the random patches of `multiplex`, Σ s_i·exp(iφ_i).
+    """Mean of exp(iφ) over the random cells of `multiplex`, Σ s_i·exp(iφ_i).
 
     The field of a multiplexed hologram without its halo: the patterns with their shares s_i of the beam, as if each
-    patch were split between them. Give ``np.sqrt(intensity) * multiplex_mean(patterns, powers)`` to `propagate` in
+    cell were split between them. Give ``np.sqrt(intensity) * multiplex_mean(patterns, powers)`` to `propagate` in
     place of `fourierslm.slm_field`.
 
     Parameters

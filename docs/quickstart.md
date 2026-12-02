@@ -11,7 +11,8 @@ dependencies are numpy and scipy.
 
 ## Units and conventions
 
-- Everything is in SI units, and angles are in radians.
+- Everything is in SI units, and angles are in radians. An `angle` is the angle of the rays to the optical axis, a
+  `rotation` turns a pattern about its center, counterclockwise, and a `center` or a `position` is a pair (x, y).
 - Fields are in √(W/m²). `slm_field` makes $E = \sqrt{I}\,e^{i\phi}$ from the intensity and the phase, so $|E|^2$ is
   the intensity in W/m² on the SLM and in every plane after it. Powers are conserved from the SLM to every plane.
 - For a pulse, give the peak power to the `intensity` functions, `peak_power(energy, duration)` for a Gaussian pulse,
@@ -19,8 +20,8 @@ dependencies are numpy and scipy.
 - The plane wave is $e^{i(kz - \omega t)}$, so a phase that grows along $+X$ on the SLM moves the focus toward $+x$.
   The constant phase $e^{ikz}$ of the carrier is left out.
 - Coordinates are 1D and fields have the shape `(len(Y), len(X))`. `slm_grid` gives the coordinates (X, Y) on the SLM,
-  a square or a rectangular panel, and `focus_grid` the coordinates (x, y) at the focus of a square SLM, both with the
-  axis on index `n // 2`. Any other uniform grids work too.
+  a square or a rectangular panel, and `focus_grid` the coordinates (x, y) at the focus, both with the axis on index
+  `n // 2`. Any other uniform grids work too.
 - The widths of the `intensity` functions are radii of the intensity at 1/e².
 - Fields in complex64 are propagated in complex64, about twice as fast, with errors around 10⁻⁶.
 
@@ -35,9 +36,9 @@ dependencies are numpy and scipy.
   size, and 20 times the beam radius gives about $0.08\,w_0$.
 
 Give `pitch` instead of `size` when the SLM pixels matter, as for stochastic holograms or quantization. Then the size
-is n times the pitch, `slm_grid(n=2048, pitch=8e-6)`. A real panel is `slm_grid(n=(1920, 1200), pitch=8e-6)`, and
-`propagate.focus` then takes the matrix Fourier transform on a focal window of your choice, as the
-[user guide](user_guide/propagation.md) shows.
+is n times the pitch, `slm_grid(n=2048, pitch=8e-6)`. A real panel is `slm_grid(n=(1920, 1200), pitch=8e-6)`, and n
+is then its longer side. The focal grid may also be any window of your choice, such as 1 µm samples around the focus,
+as the [user guide](user_guide/propagation.md) shows.
 
 ## Example
 
@@ -57,7 +58,7 @@ grating that moves the focus by 100 µm along $x$. The focus is a ring with a da
    x, y = fs.focus_grid(X, Y, lam, f)
 
    intensity = fs.intensity.gaussian(X, Y, w, power=1.0)
-   phase = fs.phase.vortex(X, Y, 1) + fs.phase.grating(X, Y, lam, angle=100e-6 / f)
+   phase = fs.phase.vortex(X, Y, charge=1) + fs.phase.steer(X, Y, lam, f, position=(100e-6, 0))
    E_slm = fs.slm_field(intensity, phase)
    E_focus = fs.propagate.focus(E_slm, X, Y, x, y, lam, f)
 

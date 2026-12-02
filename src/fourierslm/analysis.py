@@ -1,7 +1,8 @@
 """Analysis of a focal field: the phase around a circle, the OAM spectrum, and the size of a ring or a spot.
 
 Fields are complex arrays of the shape (len(y), len(x)) on uniform 1D coordinates x and y, in any units, such as the
-output of `propagate.focus` or of a phase retrieval. Azimuths are counterclockwise from +x in radians.
+output of `propagate.focus` or of a phase retrieval. Azimuths are counterclockwise from +x in radians. Every function
+works about `center`, the axis by default. `centroid` gives the center of a beam off the axis.
 """
 
 import numpy as np
@@ -163,35 +164,63 @@ def oam_spectrum(
     return ell, power / total if total > 0 else power
 
 
-def ring_radius(field: np.ndarray, x: np.ndarray, y: np.ndarray, bins: int = 400) -> float:
-    """Radius of the brightest ring about the axis, the maximum of the azimuthal mean of the intensity.
+def centroid(field: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Centroid of the intensity, the `center` of the other functions for a beam off the axis.
 
-    The mean is taken in `bins` rings out to a quarter of the largest radius of the grid, where a focal window holds
-    its beam.
+    Parameters
+    ----------
+    field, x, y
+        As in `sample_on_circle`.
+
+    Returns
+    -------
+    tuple of float
+        Centroid (x, y) of abs(field)², in the units of x.
+    """
+    I = np.abs(field) ** 2
+    return float(I.sum(axis=0) @ x / I.sum()), float(I.sum(axis=1) @ y / I.sum())
+
+
+def ring_radius(
+    field: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    bins: int = 400,
+    r_max: float | None = None,
+    center: tuple[float, float] = (0.0, 0.0),
+) -> float:
+    """Radius of the brightest ring about the center, the maximum of the azimuthal mean of the intensity.
 
     Parameters
     ----------
     field, x, y
         As in `sample_on_circle`.
     bins : int, default 400
-        Number of rings.
+        Number of rings of equal width in which the mean is taken, from 0 to r_max.
+    r_max : float, optional
+        Largest radius searched. By default the largest circle about the center that the grid holds.
+    center : tuple of float, default (0, 0)
+        Center of the rings.
 
     Returns
     -------
     float
         Inner radius of the brightest ring, in the units of x.
     """
-    r = np.hypot(*np.meshgrid(x, y)).ravel()
-    edges = np.linspace(0, r.max() / 4, bins)
-    i = np.digitize(r, edges)
-    profile = np.bincount(i, np.abs(np.ravel(field)) ** 2, bins + 1)[1:-1] / np.maximum(
-        np.bincount(i, minlength=bins + 1)[1:-1], 1
+    if r_max is None:
+        r_max = min(center[0] - x.min(), x.max() - center[0], center[1] - y.min(), y.max() - center[1])
+    r = np.hypot(x[None, :] - center[0], y[:, None] - center[1]).ravel()
+    i = np.minimum((r / r_max * bins).astype(int), bins)  # the last bin holds what is beyond r_max
+    profile = np.bincount(i, np.abs(np.ravel(field)) ** 2, bins + 1)[:-1] / np.maximum(
+        np.bincount(i, minlength=bins + 1)[:-1], 1
     )
-    return float(edges[np.argmax(profile)])
+    return float(np.argmax(profile) * r_max / bins)
 
 
-def support_diameter(field: np.ndarray, x: np.ndarray, y: np.ndarray, level: float = 1e-3) -> float:
-    """Diameter of the region where the intensity is above a level of its maximum, about its centroid.
+def support_diameter(
+    field: np.ndarray, x: np.ndarray, y: np.ndarray, level: float = 1e-3, center: tuple[float, float] = (0.0, 0.0)
+) -> float:
+    """Diameter of the region where the intensity is above a level of its maximum, about the center.
 
     Parameters
     ----------
@@ -199,13 +228,14 @@ def support_diameter(field: np.ndarray, x: np.ndarray, y: np.ndarray, level: flo
         As in `sample_on_circle`.
     level : float, default 1e-3
         Fraction of the maximum intensity.
+    center : tuple of float, default (0, 0)
+        Center of the region.
 
     Returns
     -------
     float
-        Twice the largest distance from the centroid of the intensity to a point above the level, in the units of x.
+        Twice the largest distance from the center to a point above the level, in the units of x.
     """
     I = np.abs(field) ** 2
-    X, Y = np.meshgrid(x, y)
-    cx, cy = (X * I).sum() / I.sum(), (Y * I).sum() / I.sum()
-    return float(2 * np.hypot(X - cx, Y - cy)[I > level * I.max()].max())
+    r = np.hypot(x[None, :] - center[0], y[:, None] - center[1])
+    return float(2 * r[I > level * I.max()].max())

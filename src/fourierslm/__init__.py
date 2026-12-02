@@ -3,7 +3,7 @@
 import numpy as np
 
 from . import analysis, intensity, phase, propagate, retrieval
-from .propagate import _fft_size
+from .propagate import _fft_size, _step
 
 __all__ = [
     "analysis",
@@ -31,7 +31,7 @@ def slm_grid(
 
     A real panel is ``slm_grid(n=(1920, 1200), pitch=8e-6)``. Its axis is on pixel (960, 600), half a pixel from the
     center of the panel. Other conventions, such as the centered linspace of an SLM driver, work as well, since every
-    function takes any uniform 1D coordinates.
+    function takes any uniform 1D coordinates. `propagate.focus` then takes the matrix Fourier transform.
 
     Parameters
     ----------
@@ -62,14 +62,15 @@ def slm_grid(
 def focus_grid(
     X: np.ndarray, Y: np.ndarray, wavelength: float, f: float, pad: float = 2, window: float | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Coordinates at the focus of the lens, on which `propagate.focus` gives the field.
+    """Coordinates at the focus of the lens, on which `propagate.focus` takes one FFT.
 
-    The pitch is λf/(N·pitch), with N the side of the zero-padded FFT, pad·n rounded up to an even FFT-friendly size.
-    The n samples around the axis are kept, so the window is n·λf/(N·pitch). With pad 2, the pitch is λf/(2·size) and
-    the window is the central half of the plane the SLM reaches, λf/pitch. With pad 1, it is the whole plane at twice
-    the pitch. `window` keeps a smaller square around the axis, so that `propagate.focus` computes only that part, as
-    before a scan through the focus by `propagate.free`. The FFT needs a square SLM. For a rectangular one, choose x and
-    y freely, such as ``np.arange(-200, 201) * 1e-6``, and `propagate.focus` uses the matrix Fourier transform.
+    A square of n × n samples, with n the longer side of the SLM in pixels. The pitch is λf/(N·pitch), with N the side
+    of the zero-padded FFT, pad·n rounded up to an even FFT-friendly size. The n samples around the axis are kept, so
+    the window is n·λf/(N·pitch). With pad 2, the pitch is λf/(2·size) and the window is the central half of the plane
+    the SLM reaches, λf/pitch. With pad 1, it is the whole plane at twice the pitch. `window` keeps a smaller square
+    around the axis, so that `propagate.focus` computes only that part, as before a scan through the focus by
+    `propagate.free`. Any other uniform x and y work too, such as ``np.arange(-200, 201) * 1e-6`` for samples finer
+    than the FFT gives, and `propagate.focus` then takes the matrix Fourier transform.
 
     Parameters
     ----------
@@ -92,12 +93,12 @@ def focus_grid(
     Raises
     ------
     ValueError
-        If the grid is not square.
+        If the pitches of X and Y differ.
     """
-    if not np.array_equal(X, Y):
-        raise ValueError("focus_grid needs a square SLM, Y = X. For a rectangular one, choose x and y freely")
-    n = len(X)
-    pitch = (X[-1] - X[0]) / (n - 1)
+    pitch = _step(X)
+    if not np.isclose(_step(Y), pitch):
+        raise ValueError("focus_grid needs the same pitch along X and Y. Choose x and y freely otherwise")
+    n = max(len(X), len(Y))
     N = _fft_size(int(np.ceil(pad * n)))
     x = (np.arange(n) - n // 2) * (wavelength * f / (N * pitch))
     if window is not None:

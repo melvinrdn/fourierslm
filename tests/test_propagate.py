@@ -11,6 +11,12 @@ ZR = np.pi * W0**2 / LAM
 I0 = 2 * P / (np.pi * W0**2)
 
 
+@pytest.fixture(autouse=True)
+def fft_where_it_can(monkeypatch):
+    """Take the FFT on every focal pair of grids, whatever its cost, so that the tests choose the method."""
+    monkeypatch.setattr(propagate, "_FFT_COST", 0.0)
+
+
 @pytest.fixture(scope="module")
 def E():
     return slm_field(intensity.gaussian(X, Y, W, P), 0)
@@ -57,15 +63,49 @@ def test_pad_changes_the_sampling_not_the_field(E):
 
 
 def test_focus_takes_the_matrix_ft_on_other_grids(E):
-    """Grids that are not a focal pair, a rectangular SLM among them, go through the matrix FT."""
+    """Grids that are not a focal pair, an SLM grid centered between two pixels among them, take the matrix FT."""
     x_other, _ = focus_grid(X, Y, 800e-9, F)
-    for Xs, Ys, xs, ys in ((X, Y, x_other, x_other), (X, Y, x, -y), (X, Y, x[:200], y[:200]), (X, Y[100:400], x, y)):
-        Es = E[: len(Ys)]
+    centered = X + PITCH / 2
+    for Xs, Ys, xs, ys in ((X, Y, x_other, x_other), (X, Y, x, -y), (X, Y, x[:200], y[:200]), (centered, Y, x, y)):
+        assert propagate._fft_size_of(Xs, Ys, xs, ys, LAM, F) is None
         mft = propagate.MatrixFourierTransform(Xs, Ys, xs, ys, LAM, F, 0.12)
-        G = propagate.focus(Es, Xs, Ys, xs, ys, LAM, F, 0.12)
-        assert np.allclose(G, mft.focus(Es), rtol=0, atol=1e-12 * np.abs(G).max())
-        Gi = propagate.focus_inverse(G, Xs, Ys, xs, ys, LAM, F, 0.12)
-        assert np.allclose(Gi, mft.focus_inverse(G), rtol=0, atol=1e-12 * np.abs(Gi).max())
+        G = propagate.focus(E, Xs, Ys, xs, ys, LAM, F, 0.12)
+        assert np.array_equal(G, mft.focus(E))
+        assert np.array_equal(propagate.focus_inverse(G, Xs, Ys, xs, ys, LAM, F, 0.12), mft.focus_inverse(G))
+
+
+def test_focus_takes_the_cheaper_of_fft_and_matrix_ft(E, monkeypatch):
+    """The whole plane goes through the FFT and a window of a few samples through the matrix FT, to the same field."""
+    monkeypatch.undo()
+    assert propagate._fft_size_of(X, Y, x, y, LAM, F) == 2 * 512
+    s = np.abs(x) <= 0.4e-3
+    assert propagate._fft_size_of(X, Y, x[s], y[s], LAM, F) is None
+    G = propagate.focus(E, X, Y, x, y, LAM, F, 0.12)[np.ix_(s, s)]
+    assert np.allclose(propagate.focus(E, X, Y, x[s], y[s], LAM, F, 0.12), G, rtol=0, atol=1e-12 * np.abs(G).max())
+    big, _ = focus_grid(X, Y, LAM, F, pad=16)
+    assert propagate._fft_size_of(X, Y, big, big, LAM, F) is None  # an FFT of 8192 × 8192 for 512 × 512 samples
+
+
+def test_focus_on_a_rectangular_slm_by_fft():
+    """A panel of 128 × 96 is the square one with rows of zeros, on windows of different sides along x and y."""
+    Xs, Ys = slm_grid(n=128, pitch=PITCH)
+    Xr, Yr = slm_grid(n=(128, 96), pitch=PITCH)
+    u, v = focus_grid(Xr, Yr, LAM, F)
+    assert np.array_equal(u, focus_grid(Xs, Ys, LAM, F)[0])
+    Er = random_field(128)[16:112]
+    square = np.zeros((128, 128), complex)
+    square[16:112] = Er
+    for su, sv in ((slice(None), slice(None)), (slice(34, 95), slice(54, 75))):  # windows about the axis
+        assert propagate._fft_size_of(Xr, Yr, u[su], v[sv], LAM, F) == 256
+        ref = propagate.focus(square, Xs, Ys, u, v, LAM, F, 0.12)[sv, su]
+        G = propagate.focus(Er, Xr, Yr, u[su], v[sv], LAM, F, 0.12)
+        assert np.allclose(G, ref, rtol=0, atol=1e-12 * np.abs(ref).max())
+        mft = propagate.MatrixFourierTransform(Xr, Yr, u[su], v[sv], LAM, F, 0.12)
+        back = propagate.focus_inverse(G, Xr, Yr, u[su], v[sv], LAM, F, 0.12)
+        assert np.allclose(back, mft.focus_inverse(G), rtol=0, atol=1e-12 * np.abs(back).max())
+    Xt, Yt = slm_grid(n=(96, 128), pitch=PITCH)  # taller than wide
+    G = propagate.focus(Er.T, Xt, Yt, u, v, LAM, F, 0.12)
+    assert np.allclose(G, propagate.focus(square.T, Xs, Ys, u, v, LAM, F, 0.12), rtol=0, atol=1e-12 * np.abs(G).max())
 
 
 def test_odd_n():

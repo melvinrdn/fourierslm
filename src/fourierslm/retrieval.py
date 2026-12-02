@@ -25,16 +25,16 @@ class Design(NamedTuple):
         Phase to write on the SLM [rad], to give to `slm_field`.
     field : ndarray
         Field it makes on the focal grid [√(W/m²)].
-    cost_history : list of float
+    cost_history : ndarray
         Cost of each iteration, the mean square error of the amplitude on the region that is scored, or
-        1 − `complex_fidelity` for ``method="complex"``.
+        1 − `complex_fidelity` for ``method="complex"``, shape (iterations,).
     iterations : int
         Number of iterations run.
     """
 
     phase: np.ndarray
     field: np.ndarray
-    cost_history: list
+    cost_history: np.ndarray
     iterations: int
 
 
@@ -112,7 +112,7 @@ def design(
     slm_distance: float | None = None,
     *,
     method: str = "gs",
-    signal: np.ndarray | None = None,
+    region: np.ndarray | None = None,
     mixing: float = 0.9,
     phase_guess: np.ndarray | None = None,
     max_iter: int = 200,
@@ -125,7 +125,7 @@ def design(
     propagates it back by `propagate.focus_inverse` and imposes the beam on the SLM, keeping the phases. The geometry
     is that of `propagate.focus`, so the phase returned gives the field of the result when put in `slm_field` and
     `propagate.focus`. With ``pad=1`` in `focus_grid` the two propagations are exact inverses and an iteration costs two
-    FFTs of n × n. The default pad of 2 costs four times as much. On a rectangular SLM or a fine focal window, the
+    FFTs of n × n. The default pad of 2 costs four times as much. On other grids, such as a fine focal window, the
     iterations take the matrix FT, built once.
 
     The methods differ in the constraint at the focus:
@@ -133,10 +133,10 @@ def design(
     - ``"gs"``: the amplitude of the target everywhere.
     - ``"weighted"``: the amplitude of the target where it is above 0, with weights that correct the bright regions
       being reproduced better than the dim ones, and free elsewhere.
-    - ``"mraf"``: the amplitude of the target on `signal`, and the amplitude reached times `mixing` outside, Pasienski
-      and DeMarco, Opt. Express 16, 2176 (2008). A mixing close to 1 fits the signal better and sends more light
+    - ``"mraf"``: the amplitude of the target on `region`, and the amplitude reached times `mixing` outside, Pasienski
+      and DeMarco, Opt. Express 16, 2176 (2008). A mixing close to 1 fits the region better and sends more light
       outside, close to 0 it recovers ``"gs"``.
-    - ``"complex"``: the complex target on `signal`, up to a complex factor refitted at each iteration, and free
+    - ``"complex"``: the complex target on `region`, up to a complex factor refitted at each iteration, and free
       outside. It is the choice when the phase of the target matters, as for a vortex.
 
     Parameters
@@ -150,11 +150,11 @@ def design(
         As in `propagate.focus`.
     method : {"gs", "weighted", "mraf", "complex"}, default "gs"
         Constraint at the focus, see above.
-    signal : ndarray, optional
-        Region where the target is imposed, boolean or [0, 1], on the focal grid. Required by ``"mraf"`` and
-        ``"complex"``.
+    region : ndarray, optional
+        Mask of the focal grid where the target is imposed, boolean or [0, 1], the signal region of ``"mraf"``.
+        Required by ``"mraf"`` and ``"complex"``, and the part scored by the cost for the others.
     mixing : float, default 0.9
-        Amplitude factor outside the signal for ``"mraf"``, from 0 to 1.
+        Amplitude factor outside the region for ``"mraf"``, from 0 to 1.
     phase_guess : ndarray, optional
         Phase on the SLM to start from [rad]. By default a smooth random phase, and for ``"complex"`` the phase that
         `propagate.focus_inverse` gives for the target.
@@ -173,12 +173,12 @@ def design(
     Raises
     ------
     ValueError
-        If the method is unknown, `signal` is missing, or `mixing` is outside [0, 1].
+        If the method is unknown, `region` is missing, `mixing` is outside [0, 1], or max_iter is below 1.
     """
     if method not in _METHODS:
         raise ValueError(f"method must be one of {', '.join(_METHODS)}, got {method!r}")
-    if method in ("mraf", "complex") and signal is None:
-        raise ValueError(f"method {method!r} needs a signal region")
+    if method in ("mraf", "complex") and region is None:
+        raise ValueError(f"method {method!r} needs a region")
     if not 0 <= mixing <= 1:
         raise ValueError("mixing must be between 0 and 1")
     if max_iter < 1:
@@ -187,7 +187,7 @@ def design(
     forward, inverse = propagate._transform(X, Y, x, y, wavelength, f, slm_distance)
     amp = np.sqrt(np.asarray(beam))
     dtype = np.result_type(amp.dtype, np.complex64)
-    sig = None if signal is None else np.asarray(signal) > 0
+    sig = None if region is None else np.asarray(region) > 0
 
     if method == "complex":
         T = np.asarray(target, dtype)
@@ -233,14 +233,14 @@ def design(
             break
         previous = cost
         E = amp * _phasor(inverse(G))
-    return Design(np.angle(E), forward(E), history, len(history))
+    return Design(np.angle(E), forward(E), np.array(history), len(history))
 
 
 def stack(
     intensities: np.ndarray,
-    z: np.ndarray,
     pitch: float,
     wavelength: float,
+    z: np.ndarray,
     *,
     reference: int | None = None,
     phase_guess: np.ndarray | None = None,
@@ -264,12 +264,12 @@ def stack(
     ----------
     intensities : ndarray
         Images on the planes, shape (n_planes, ny, nx). Negative values, left by a background subtraction, count as 0.
-    z : ndarray
-        Position of each plane along the beam [m], shape (n_planes,). Only the differences matter.
     pitch : float
         Pixel pitch of the images [m].
     wavelength : float
         Wavelength [m].
+    z : ndarray
+        Position of each plane along the beam [m], shape (n_planes,). Only the differences matter.
     reference : int, optional
         Plane where the start phase is set. By default the brightest one.
     phase_guess : ndarray, optional

@@ -14,14 +14,24 @@ def test_lens_sign():
     assert np.isclose(p[256, 256 + 100], -np.pi / (LAM * F) * (100 * PITCH - 1e-4) ** 2)
 
 
-@pytest.mark.parametrize(("azimuth", "axis"), [(0.0, "x"), (np.pi / 2, "y")])
-def test_grating_steers_the_focus(azimuth, axis):
+@pytest.mark.parametrize(("rotation", "axis"), [(0.0, "x"), (np.pi / 2, "y")])
+def test_grating_steers_the_focus(rotation, axis):
     angle = 2e-4
-    E = slm_field(intensity.gaussian(X, Y, 0.4e-3), phase.grating(X, Y, LAM, angle, azimuth))
+    E = slm_field(intensity.gaussian(X, Y, 0.4e-3), phase.grating(X, Y, LAM, angle, rotation))
     x, y = focus_grid(X, Y, LAM, F)
     I = np.abs(propagate.focus(E, X, Y, x, y, LAM, F)) ** 2
     centroid = np.sum(I * (x[None, :] if axis == "x" else y[:, None])) / I.sum()
     assert np.isclose(centroid, F * np.sin(angle), rtol=1e-3)
+
+
+def test_steer_moves_the_focus_to_a_position():
+    position = (60e-6, -35e-6)
+    r, psi = np.hypot(*position), np.arctan2(position[1], position[0])
+    p = phase.steer(X, Y, LAM, F, position)
+    assert np.allclose(p, phase.grating(X, Y, LAM, np.arcsin(r / F), psi), rtol=1e-12, atol=1e-9)
+    x, y = focus_grid(X, Y, LAM, F)
+    I = np.abs(propagate.focus(slm_field(intensity.gaussian(X, Y, 0.4e-3), p), X, Y, x, y, LAM, F)) ** 2
+    assert np.allclose((I.sum(0) @ x / I.sum(), I.sum(1) @ y / I.sum()), position, rtol=1e-3)
 
 
 def test_vortex_winds_once_per_charge():
@@ -46,7 +56,7 @@ def test_binary():
     p = phase.binary(X, Y, period=10 * PITCH, depth=2.0)
     assert set(np.unique(p)) == {0.0, 2.0}
     assert np.array_equal(p[0, 256:266], [0, 0, 0, 0, 0, 2, 2, 2, 2, 2])
-    assert np.array_equal(phase.binary(X, Y, 10 * PITCH, azimuth=np.pi / 2), phase.binary(X, Y, 10 * PITCH).T)
+    assert np.array_equal(phase.binary(X, Y, 10 * PITCH, rotation=np.pi / 2), phase.binary(X, Y, 10 * PITCH).T)
 
 
 def test_radial_step():
@@ -66,30 +76,39 @@ def test_quantize():
 
 
 def test_multiplex_shares_follow_the_square_root_of_the_powers():
-    p = phase.multiplex(X, Y, [0.0, 1.0, 2.0], powers=[1, 4, 0], seed=3)  # patches of one pixel
+    p = phase.multiplex(X, Y, [0.0, 1.0, 2.0], powers=[1, 4, 0], seed=3)  # cells of one pixel
     assert set(np.unique(p)) == {0.0, 1.0}
     assert np.isclose(np.mean(p == 1.0), 2 / 3, atol=0.01)
     with pytest.raises(ValueError, match="power"):
         phase.multiplex(X, Y, [0.0, 1.0], powers=[1, -1])
 
 
+@pytest.mark.parametrize("cell", [1, 4])
+def test_multiplex_cells_are_whole_pixels(cell):
+    """On the grid of slm_grid the cells are blocks of cell × cell pixels, each with its own draw."""
+    p = phase.multiplex(X, Y, [0.0, 1.0], cell=cell, seed=4)
+    blocks = p.reshape(512 // cell, cell, 512 // cell, cell)
+    assert np.all(blocks.std(axis=(1, 3)) == 0)
+    columns = blocks[:, 0, :, 0]
+    assert not any(np.array_equal(columns[:, i], columns[:, i + 1]) for i in range(columns.shape[1] - 1))
+
+
 def test_multiplex_gives_each_focus_its_power():
-    angle = 3e-3  # foci at ±0.6 mm, 15 waists apart
-    patterns = [phase.grating(X, Y, LAM, angle, azimuth) for azimuth in (0.0, np.pi)]
+    x0 = 0.6e-3  # foci at ±0.6 mm, 15 waists apart
+    patterns = [phase.steer(X, Y, LAM, F, (s * x0, 0.0)) for s in (1, -1)]
     p = phase.multiplex(X, Y, patterns, powers=[1, 3], seed=1)
     x, y = focus_grid(X, Y, LAM, F)
     I = np.abs(propagate.focus(slm_field(intensity.gaussian(X, Y, 0.8e-3), p), X, Y, x, y, LAM, F)) ** 2
-    spot = [I[np.ix_(np.abs(y) < 0.25e-3, np.abs(x - s * F * np.sin(angle)) < 0.25e-3)].sum() for s in (1, -1)]
+    spot = [I[np.ix_(np.abs(y) < 0.25e-3, np.abs(x - s * x0) < 0.25e-3)].sum() for s in (1, -1)]
     assert np.isclose(spot[1] / spot[0], 3, rtol=0.1)
 
 
 def test_multiplex_grid_turns_with_its_draws():
-    """Turned by 90°, the patches keep their patterns, so the map turns with them."""
-    c = np.arange(-20, 20) + 0.5  # maps onto itself when turned by 90°, with no pixel on an edge of a patch
-    m0 = phase.multiplex(c, c, [0.0, 1.0, 2.0], patch=4.0, seed=2)
-    assert np.array_equal(
-        phase.multiplex(c, c, [0.0, 1.0, 2.0], patch=4.0, rotation=np.pi / 2, seed=2), np.rot90(m0, -1)
-    )
+    """Turned by 90°, the cells keep their patterns, so the map turns with them."""
+    c = (np.arange(-20, 20) + 0.5) * PITCH  # maps onto itself when turned by 90°, with no pixel on an edge of a cell
+    m0 = phase.multiplex(c, c, [0.0, 1.0, 2.0], cell=4, seed=2)
+    assert len(np.unique(m0.reshape(10, 4, 10, 4).std(axis=(1, 3)))) == 1  # constant on each cell of 4 pixels
+    assert np.array_equal(phase.multiplex(c, c, [0.0, 1.0, 2.0], cell=4, rotation=np.pi / 2, seed=2), np.rot90(m0, -1))
 
 
 def test_multiplex_mean_is_the_mean_transmission():

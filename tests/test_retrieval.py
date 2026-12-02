@@ -18,18 +18,31 @@ def made_by(phase):
 
 @pytest.mark.parametrize("method", ["gs", "weighted", "mraf"])
 def test_design_makes_the_target_through_focus(method):
-    r = retrieval.design(BEAM, SPOTS, X, Y, x, x, LAM, F, method=method, signal=SPOTS > 0.01, max_iter=100)
+    r = retrieval.design(BEAM, SPOTS, X, Y, x, x, LAM, F, method=method, region=SPOTS > 0.01, max_iter=100)
     assert np.allclose(r.field, made_by(r.phase), rtol=0, atol=1e-9 * np.abs(r.field).max())
-    assert r.cost_history[-1] < 0.1 * r.cost_history[0]
+    assert r.cost_history.shape == (r.iterations,) and r.cost_history[-1] < 0.1 * r.cost_history[0]
     assert np.corrcoef(np.abs(r.field).ravel() ** 2, SPOTS.ravel())[0, 1] > 0.98
 
 
 def test_complex_design_makes_a_vortex():
     r2 = np.hypot(XX, YY) / (6 * DX)
     target = (XX + 1j * YY) / (6 * DX) * np.exp(-(r2**2) / 2)
-    signal = np.abs(target) > 0.05 * np.abs(target).max()
-    r = retrieval.design(BEAM, target, X, Y, x, x, LAM, F, method="complex", signal=signal, max_iter=100)
-    assert retrieval.complex_fidelity(made_by(r.phase), target, signal) > 0.98
+    region = np.abs(target) > 0.05 * np.abs(target).max()
+    r = retrieval.design(BEAM, target, X, Y, x, x, LAM, F, method="complex", region=region, max_iter=100)
+    assert retrieval.complex_fidelity(made_by(r.phase), target, region) > 0.98
+
+
+def test_design_on_a_rectangular_slm_and_its_focus_grid():
+    """A panel of 96 × 64 pixels on the whole focal plane, by FFT, where an iteration is exact."""
+    Xr, Yr = slm_grid(n=(96, 64), pitch=8e-6)
+    u, v = focus_grid(Xr, Yr, LAM, 0.05, pad=1)
+    beam = intensity.gaussian(Xr, Yr, 0.1e-3)
+    uu, vv = np.meshgrid(u, v)
+    du = u[1] - u[0]
+    target = sum(np.exp(-((uu - s * 10 * du) ** 2 + vv**2) / (2 * (3 * du) ** 2)) for s in (-1, 1))
+    r = retrieval.design(beam, target, Xr, Yr, u, v, LAM, 0.05, method="weighted", max_iter=100)
+    assert r.phase.shape == (64, 96) and r.field.shape == (96, 96)
+    assert np.corrcoef(np.abs(r.field).ravel() ** 2, target.ravel())[0, 1] > 0.95
 
 
 def test_design_on_a_rectangular_slm_and_a_fine_window():
@@ -50,11 +63,19 @@ def test_design_runs_in_single_precision():
     assert r.field.dtype == np.complex64
 
 
-def test_design_refuses_a_missing_signal_and_unknown_method():
-    with pytest.raises(ValueError, match="signal"):
+def test_design_refuses_a_missing_region_and_unknown_method():
+    with pytest.raises(ValueError, match="region"):
         retrieval.design(BEAM, SPOTS, X, Y, x, x, LAM, F, method="mraf")
     with pytest.raises(ValueError, match="method"):
         retrieval.design(BEAM, SPOTS, X, Y, x, x, LAM, F, method="fienup")
+
+
+def test_complex_fidelity():
+    a = SPOTS * np.exp(1j * XX / DX)
+    assert np.isclose(retrieval.complex_fidelity(3j * a, a), 1)
+    assert retrieval.complex_fidelity(np.conj(a), a) < 0.5  # the same intensity with another phase
+    assert np.isclose(retrieval.complex_fidelity(a * (XX > 0), a, region=XX > 0), 1)
+    assert retrieval.complex_fidelity(0 * a, a) == 0
 
 
 @pytest.fixture(scope="module")
@@ -73,7 +94,7 @@ def planes():
 
 def test_stack_retrieves_the_fields_of_a_simulated_stack(planes):
     fields, images, z, pitch = planes
-    r = retrieval.stack(images, z, pitch, LAM, max_iter=300)
+    r = retrieval.stack(images, pitch, LAM, z, max_iter=300)
     assert r.fields.shape == fields.shape and r.cost_history.shape[0] == len(z)
     assert r.corr.min() > 0.999
     assert all(retrieval.complex_fidelity(a, b) > 0.99 for a, b in zip(r.fields, fields, strict=True))
@@ -81,11 +102,11 @@ def test_stack_retrieves_the_fields_of_a_simulated_stack(planes):
 
 def test_stack_runs_in_single_precision_on_integer_images(planes):
     _, images, z, pitch = planes
-    r = retrieval.stack(np.round(1e3 * images / images.max()).astype(np.uint16), z, pitch, LAM, max_iter=20)
+    r = retrieval.stack(np.round(1e3 * images / images.max()).astype(np.uint16), pitch, LAM, z, max_iter=20)
     assert r.fields.dtype == np.complex64
 
 
 def test_stack_refuses_images_that_do_not_match_z(planes):
     _, images, z, pitch = planes
     with pytest.raises(ValueError, match="match z"):
-        retrieval.stack(images, z[:-1], pitch, LAM)
+        retrieval.stack(images, pitch, LAM, z[:-1])

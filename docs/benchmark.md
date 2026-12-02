@@ -16,15 +16,23 @@ $$
 
 with $E_0 = -i\sqrt{I_0}$ the on-axis field in the back focal plane and $I_0 = 2P/(\pi w_0^2)$.
 
-`focus` is compared with this field in the back focal plane, and `focus` followed by `free` over the scan, with the SLM
-in the front focal plane and 20 cm closer to the lens.
+`focus` is compared with this field in the back focal plane, by FFT and by the matrix FT, and `focus` followed by
+`free` over the scan, with the SLM in the front focal plane and 20 cm closer to the lens. The same script times the FFT
+against the matrix FT, which gives the rule `focus` follows to choose between them, and a phase design on a panel of
+1920 × 1200 pixels.
 
 ## Summary
 
 - `focus` gives the analytic field in the back focal plane to 3·10⁻⁸ in complex128, the part of the beam cut by the
-  edge of the SLM, and to 2·10⁻⁷ in complex64.
+  edge of the SLM, by FFT and by the matrix FT, on a square SLM and on a 1920 × 1200 panel.
+- The FFT and the matrix FT give the same field on the same samples, to 10⁻¹⁵.
+- In complex64, the FFT is good to 2·10⁻⁷ and the matrix FT to 3·10⁻⁶.
 - `focus` followed by `free` agrees to 10⁻⁶ over ±4 Rayleigh ranges. `free` is exact beyond the paraxial
   approximation, and this is the size of the correction.
+- An FFT of $N \times N$ takes the time of about $15\,N^2\log_2 N$ operations of the matrix FT. `focus` takes the
+  cheaper of the two by this rule, which is the faster one in 26 of the 27 cases timed.
+- On the 1920 × 1200 panel, an iteration of `design` takes 0.2 s on the whole focal plane, and 25 spots come out with
+  92 % of the power and powers equal to 1 %.
 
 ## Figure
 
@@ -44,7 +52,9 @@ From the root of the repository,
 uv run --with matplotlib python benchmarks/analytic/run.py
 ```
 
-## Table
+It takes about a minute. The times are those of one desktop computer with 24 threads.
+
+## Tables
 
 ```{include} benchmark_results.md
 ```

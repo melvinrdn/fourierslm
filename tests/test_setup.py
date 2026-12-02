@@ -21,8 +21,17 @@ def test_slm_grid_of_a_rectangular_panel():
     X6, Y4 = slm_grid(n=(6, 4), pitch=2.0)
     assert np.array_equal(X6, [-6, -4, -2, 0, 2, 4]) and np.array_equal(Y4, [-4, -2, 0, 2])
     assert np.array_equal(slm_grid(12.0, n=(6, 4))[1], Y4)
-    with pytest.raises(ValueError, match="square"):
-        focus_grid(X6, Y4, LAM, F)
+
+
+def test_focus_grid_of_a_rectangular_panel():
+    """A square of the longer side, with the pitch λf/(pad·width)."""
+    Xr, Yr = slm_grid(n=(96, 60), pitch=PITCH)
+    x, y = focus_grid(Xr, Yr, LAM, F)
+    assert len(x) == 96 and np.array_equal(x, y) and x[48] == 0
+    assert np.isclose(x[1] - x[0], LAM * F / (2 * 96 * PITCH))
+    assert np.array_equal(focus_grid(Yr, Xr, LAM, F)[0], x)
+    with pytest.raises(ValueError, match="pitch"):
+        focus_grid(Xr, 2 * Yr, LAM, F)
 
 
 @pytest.mark.parametrize("pad", [2, 1])
@@ -33,8 +42,6 @@ def test_focus_grid_detail_and_window(pad):
     x, y = focus_grid(Xs, Ys, LAM, F, pad)
     assert len(x) == n and np.array_equal(x, y) and x[n // 2] == 0
     assert np.isclose(x[1] - x[0], LAM * F / (pad * size))
-    with pytest.raises(ValueError):
-        focus_grid(Xs, Ys[:-1], LAM, F)
 
 
 def test_gaussian():

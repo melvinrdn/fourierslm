@@ -10,17 +10,19 @@ the same call.
 `design` iterates between the SLM and the focal plane, imposing the beam on the SLM and the target at the focus and
 keeping the phase of each at every step, the Gerchberg-Saxton algorithm [1]. The propagation is `focus`, and the way
 back is `focus_inverse`, so the phase it returns is the one to give to `slm_field`. Take `pad=1` in `focus_grid` for the
-whole focal plane, where the two are exact inverses and an iteration is two FFTs of $n \times n$. On a rectangular SLM
-or a fine focal window, the same call iterates with the matrix FT, as `focus` does.
+whole focal plane, where the two are exact inverses and an iteration is two FFTs of $n \times n$, for a square SLM
+and a rectangular panel alike. On a fine focal window, the same call iterates with the matrix FT, as `focus` does.
 
 | `method` | constraint at the focus |
 |---|---|
 | `"gs"` | the amplitude of the target everywhere |
 | `"weighted"` | the amplitude of the target, with weights that even out its bright and dim regions |
-| `"mraf"` | the amplitude of the target on `signal`, and `mixing` times the amplitude reached outside [2] |
-| `"complex"` | the complex target on `signal`, up to a complex factor, for targets with a phase such as a vortex |
+| `"mraf"` | the amplitude of the target on `region`, and `mixing` times the amplitude reached outside [2] |
+| `"complex"` | the complex target on `region`, up to a complex factor, for targets with a phase such as a vortex |
 
-The target is an intensity on the focal grid, in any units. It is scaled to the power of the beam.
+The target is an intensity on the focal grid, in any units. It is scaled to the power of the beam. `region` is a mask of
+the focal grid, the signal region of [2]. The result holds the `phase`, the `field` it makes at the focus, and the
+`cost_history` of the iterations.
 
 ```{eval-rst}
 .. plot::
@@ -55,8 +57,9 @@ The target is an intensity on the focal grid, in any units. It is scaled to the 
 
 ## Retrieve the field of a stack
 
-`stack` takes images of the same beam on planes at known positions $z$, on one grid of pitch $p$, and finds the complex
-field on each, the multi-plane algorithm of Misell [3]. The planes are connected by `free`, so the field must stay away
+`stack(intensities, pitch, wavelength, z)` takes images of the same beam on planes at known positions $z$, on one grid of
+pitch $p$, and finds the complex field on each, the multi-plane algorithm of Misell [3]. The arguments come in the order
+of `free`. The planes are connected by `free`, so the field must stay away
 from the edges of the images. Each iteration costs one FFT in and one out per plane, on the spectrum, with the transfer
 functions made once.
 
@@ -84,7 +87,7 @@ intensity with each image, a first check of the retrieval. If the cost stays hig
    true = fs.propagate.free(beam, pitch, lam, z)
    images = (np.abs(true) ** 2).astype(np.float32)  # as a camera would give
 
-   result = fs.retrieval.stack(images, z, pitch, lam)
+   result = fs.retrieval.stack(images, pitch, lam, z)
    ref = np.argmax(images.max(axis=(1, 2)))
 
    def phase(E):
