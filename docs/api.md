@@ -28,6 +28,9 @@
 ```{eval-rst}
 .. automodule:: fourierslm.propagate
    :members: focus, focus_inverse, free
+
+.. autoclass:: fourierslm.propagate.MatrixFourierTransform
+   :members: focus, focus_inverse
 ```
 
 ## fourierslm.retrieval

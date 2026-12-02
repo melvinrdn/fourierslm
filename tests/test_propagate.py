@@ -171,3 +171,70 @@ def test_focus_inverse_is_the_adjoint_of_focus(pad, window):
     lhs = np.vdot(g, propagate.focus(E, Xs, Ys, u, u, LAM, F))
     rhs = ((Xs[1] - Xs[0]) / (u[1] - u[0])) ** 2 * np.vdot(propagate.focus_inverse(g, Xs, Ys, u, u, LAM, F), E)
     assert abs(lhs - rhs) < 1e-10 * abs(lhs)
+
+
+@pytest.mark.parametrize("slm_distance", [None, 0.12])
+def test_matrix_ft_matches_focus_and_focus_inverse(slm_distance):
+    Xs, Ys = slm_grid(n=128, pitch=PITCH)
+    u, _ = focus_grid(Xs, Ys, LAM, F)
+    mft = propagate.MatrixFourierTransform(Xs, Ys, u, u, LAM, F, slm_distance)
+    E, G = random_field(128), random_field(128, seed=1)
+    ref = propagate.focus(E, Xs, Ys, u, u, LAM, F, slm_distance)
+    assert np.allclose(mft.focus(E), ref, rtol=0, atol=1e-12 * np.abs(ref).max())
+    ref = propagate.focus_inverse(G, Xs, Ys, u, u, LAM, F, slm_distance)
+    assert np.allclose(mft.focus_inverse(G), ref, rtol=0, atol=1e-12 * np.abs(ref).max())
+
+
+def test_matrix_ft_on_a_rectangular_slm_and_window():
+    """A rectangular SLM is the square one with rows of zeros, and a rectangular window is a crop of its focal grid."""
+    Xs, Ys = slm_grid(n=128, pitch=PITCH)
+    Yr, _ = slm_grid(n=96, pitch=PITCH)
+    assert np.array_equal(Yr, Ys[16:112])
+    u, _ = focus_grid(Xs, Ys, LAM, F)
+    E = random_field(128)[16:112]
+    square = np.zeros((128, 128), complex)
+    square[16:112] = E
+    ref = propagate.focus(square, Xs, Ys, u, u, LAM, F, 0.12)[40:70, 10:100]
+    G = propagate.MatrixFourierTransform(Xs, Yr, u[10:100], u[40:70], LAM, F, 0.12).focus(E)
+    assert np.allclose(G, ref, rtol=0, atol=1e-12 * np.abs(ref).max())
+
+
+def test_matrix_ft_samples_the_focus_finely(E):
+    """Samples of 1 µm, 25 times finer than focus_grid, against the analytic beam."""
+    u, v = np.arange(-300, 301) * 1e-6, np.arange(-100, 201) * 1e-6
+    G = propagate.MatrixFourierTransform(X, Y, u, v, LAM, F, 0.12).focus(E)
+    ref = analytic(u, v, 0.0, 0.12)
+    assert np.allclose(G, ref, rtol=0, atol=1e-11 * np.abs(ref).max())
+
+
+def test_matrix_ft_inverse_is_the_adjoint_of_focus():
+    Xs, _ = slm_grid(n=64, pitch=PITCH)
+    Yr, _ = slm_grid(n=48, pitch=PITCH)
+    u, v = np.linspace(-1e-3, 1e-3, 37), np.linspace(-0.5e-3, 0.7e-3, 29)
+    mft = propagate.MatrixFourierTransform(Xs, Yr, u, v, LAM, F, 0.12)
+    E, g = random_field(64)[:48], random_field(37, seed=1)[:29]
+    lhs = np.vdot(g, mft.focus(E))
+    rhs = PITCH**2 / ((u[1] - u[0]) * (v[1] - v[0])) * np.vdot(mft.focus_inverse(g), E)
+    assert abs(lhs - rhs) < 1e-10 * abs(lhs)
+
+
+def test_matrix_ft_round_trip_keeps_the_field_and_its_power():
+    """A beam whose focus fits in a window sampled every λf/(n·pitch) or finer comes back whole."""
+    Xs, _ = slm_grid(n=128, pitch=PITCH)
+    Yr, _ = slm_grid(n=96, pitch=PITCH)
+    w = 80e-6  # SLM edge at 4.8w
+    w0, du = LAM * F / (np.pi * w), LAM * F / (128 * PITCH)
+    u, v = np.arange(-6 * w0, 6 * w0, du), np.arange(-6 * w0, 6 * w0, du / 2)
+    mft = propagate.MatrixFourierTransform(Xs, Yr, u, v, LAM, F, 0.12)
+    E = slm_field(intensity.gaussian(Xs, Yr, w), 0)
+    G = mft.focus(E)
+    assert np.isclose(np.sum(np.abs(G) ** 2) * du * du / 2, np.sum(np.abs(E) ** 2) * PITCH**2, rtol=1e-10)
+    assert np.allclose(mft.focus_inverse(G), E, rtol=0, atol=1e-10 * np.abs(E).max())
+
+
+def test_matrix_ft_complex64(E):
+    u = np.arange(-100, 101) * 1e-6
+    mft = propagate.MatrixFourierTransform(X, Y, u, u, LAM, F, 0.12)
+    G, ref = mft.focus(E.astype(np.complex64)), mft.focus(E)
+    assert G.dtype == np.complex64 and mft.focus_inverse(G).dtype == np.complex64 and ref.dtype == np.complex128
+    assert np.abs(G - ref).max() < 1e-5 * np.abs(ref).max()

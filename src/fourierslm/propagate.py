@@ -8,8 +8,9 @@ field on the SLM times a curvature, Goodman (5-19),
 
 with the unitary FT E(k_X, k_Y) = 1/(2π) ∬ E(X, Y) exp[−i(k_X X + k_Y Y)] dX dY. The other planes follow by `free`.
 The plane wave is exp[i(kz − ωt)], fields are in √(W/m²) so that ``abs(E)**2`` is the intensity, and the constant phase
-exp[ik(L + f)] is left out. Grids are square, and arrays have the shape (n, n). Complex64 fields are propagated in
-complex64, which is about twice as fast, and FFTs run on every core.
+exp[ik(L + f)] is left out. The grids of `focus` and `focus_inverse` are square, and arrays have the shape (n, n).
+`MatrixFourierTransform` gives the same field on a rectangular SLM and any focal window, by two matrix products.
+Complex64 fields are propagated in complex64, which is about twice as fast, and FFTs run on every core.
 """
 
 import numpy as np
@@ -149,6 +150,81 @@ def focus_inverse(
     E *= sign[:, None]
     E *= (sign * 1j * wavelength * f / pitch**2).astype(dtype)
     return E
+
+
+class MatrixFourierTransform:
+    """`focus` and `focus_inverse` on a rectangular SLM and any focal window, by two matrix products.
+
+    The matrix Fourier transform of Soummer et al., Opt. Express 15, 15935 (2007), with kernels built once that carry
+    the prefactor and the curvature of `focus`, so that a window of a few hundred µm can be sampled every µm. A call
+    costs about len(x)·len(X)·len(Y) operations, so keep `focus` for the whole focal plane.
+
+    Parameters
+    ----------
+    X, Y : ndarray
+        Coordinates on the SLM [m], uniformly spaced, of any lengths.
+    x, y : ndarray
+        Coordinates at the focus [m], uniformly spaced, of any lengths and spacing.
+    wavelength : float
+        Wavelength [m].
+    f : float
+        Focal length of the lens [m].
+    slm_distance : float, optional
+        Distance L from the SLM to the lens [m], f by default.
+    """
+
+    def __init__(
+        self,
+        X: np.ndarray,
+        Y: np.ndarray,
+        x: np.ndarray,
+        y: np.ndarray,
+        wavelength: float,
+        f: float,
+        slm_distance: float | None = None,
+    ):
+        k = 2 * np.pi / wavelength
+        c = (1 - (f if slm_distance is None else slm_distance) / f) / (2 * f)  # curvature exp(ikc·x²)
+        area = (X[-1] - X[0]) / (len(X) - 1) * (Y[-1] - Y[0]) / (len(Y) - 1)  # of an SLM pixel
+        Kx = _expi(k * (c * x**2 - np.outer(X, x) / f), np.complex128) * (area / (1j * wavelength * f))
+        Ky = _expi(k * (c * y[:, None] ** 2 - np.outer(y, Y) / f), np.complex128)
+        self._kernels = Ky, Kx
+        self._inverse = (x[1] - x[0]) * (y[1] - y[0]) / area * Ky.conj().T, Kx.conj().T
+
+    def focus(self, E: np.ndarray) -> np.ndarray:
+        """Field in the back focal plane, as `fourierslm.propagate.focus`.
+
+        Parameters
+        ----------
+        E : ndarray
+            Field on the SLM [√(W/m²)], shape (len(Y), len(X)).
+
+        Returns
+        -------
+        ndarray
+            Field [√(W/m²)], shape (len(y), len(x)).
+        """
+        Ky, Kx = (K.astype(_dtype(E), copy=False) for K in self._kernels)
+        return Ky @ E @ Kx
+
+    def focus_inverse(self, G: np.ndarray) -> np.ndarray:
+        """Field on the SLM that `focus` maps to G, as `fourierslm.propagate.focus_inverse`.
+
+        The adjoint of `focus` times the area of a focal sample over that of an SLM pixel. ``focus_inverse(focus(E))``
+        is E when the window holds the whole focal field, with samples at most λf/(n·pitch) apart.
+
+        Parameters
+        ----------
+        G : ndarray
+            Field in the back focal plane [√(W/m²)], shape (len(y), len(x)).
+
+        Returns
+        -------
+        ndarray
+            Field [√(W/m²)] on the SLM, shape (len(Y), len(X)).
+        """
+        Ky, Kx = (K.astype(_dtype(G), copy=False) for K in self._inverse)
+        return Ky @ G @ Kx
 
 
 def _transfer(shape, pitch, wavelength, zs, bandlimit, dtype):
